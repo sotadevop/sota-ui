@@ -1,4 +1,10 @@
-Everything from the second round of feedback.
+New in this version:
+
+- The bar no longer pops up and down while the mouse rests at the bottom edge.
+- Right-click menus on the desktop, in the file explorer and on the bar open without a delay.
+- **File explorer:** buttons to cut, copy, paste, rename and delete.
+
+Already in 0.2.0-beta.1:
 
 - **Window switcher:** Alt + Tab no longer waits, and also works over programs that run as administrator.
 - **One file explorer:** ours takes the place of the one from Windows, with one icon. Folders that other programs open appear in it too. To get the old one back, right-click the clock, then **Keys...**.

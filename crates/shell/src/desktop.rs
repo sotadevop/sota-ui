@@ -1,26 +1,30 @@
 //! Our right-click menu on the desktop.
 //!
 //! The desktop belongs to Windows' explorer, so its menu cannot simply be exchanged. A mouse hook
-//! notices the right button there and keeps it from the explorer. The menu itself is shown by a
-//! short-lived copy of this program (`sotaui.exe --desktop-menu`): it loads extensions of other
-//! programs, and if one of them crashes, the taskbar must not go down with it.
+//! notices the right button there and keeps it from the explorer. The menu itself is shown by
+//! another copy of this program (`sotaui.exe --desktop-menu`): it loads extensions of other
+//! programs, and if one of them crashes, the taskbar must not go down with it. That copy keeps
+//! running, because starting it and loading the extensions takes much longer than the menu.
 //!
 //! With Shift held, everything stays with Windows and its own menu opens.
 
 use crate::files;
 use crate::keys;
 use crate::paint::Painter;
-use crate::popup::{Entry, More, Sign};
+use crate::popup::{self, Entry, Menu, More, Sign};
 use crate::selection;
-use crate::shell_menu::{self, Answer, Ask, OURS};
+use crate::shell_menu::{self, Answer, Ask, OURS, Ready};
 use crate::win;
 use sotaui_core::symbols;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::time::Duration;
 use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::Storage::EnhancedStorage::*;
 use windows::Win32::System::Com::*;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Ole::{IObjectWithSite, OleInitialize, OleUninitialize};
 use windows::Win32::System::Threading::*;
 use windows::Win32::System::Variant::{VARIANT, VT_I4};
@@ -78,6 +82,7 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                 let ours = is_desktop(place) && !keys::is_down(VK_SHIFT);
                 HELD.set(ours);
                 if ours {
+                    keys::tell(keys::DESKTOP_PREPARE);
                     return LRESULT(1);
                 }
             }
@@ -99,17 +104,67 @@ fn is_desktop(place: POINT) -> bool {
         && ["Progman", "WorkerW"].contains(&win::class_name(unsafe { GetAncestor(window, GA_ROOT) }).as_str())
 }
 
-/// Lets the short-lived copy show the menu where the mouse is.
-pub fn open_menu() {
+/// The copy that shows the menu, if it has nothing else to do.
+fn helper() -> Option<HWND> {
+    unsafe {
+        let window = FindWindowW(HELPER, READY).ok()?;
+        (!IsHungAppWindow(window).as_bool()).then_some(window)
+    }
+}
+
+/// Starts the copy, so the first menu does not have to wait for it, or ends it.
+pub fn keep_ready(on: bool) {
+    let window = unsafe { FindWindowW(HELPER, None) }.ok();
+    match window {
+        None if on => start(None),
+        Some(window) if !on => unsafe {
+            let _ = PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0));
+        },
+        _ => {}
+    }
+}
+
+fn start(at: Option<POINT>) {
+    let Ok(program) = std::env::current_exe() else { return };
+    let mut command = std::process::Command::new(program);
+    command.args(["--desktop-menu", &std::process::id().to_string()]);
+    if let Some(at) = at {
+        command.args([at.x.to_string(), at.y.to_string()]);
+    }
+    if let Ok(copy) = command.spawn() {
+        unsafe {
+            let _ = AllowSetForegroundWindow(copy.id());
+        }
+    }
+}
+
+fn tell(helper: HWND, what: u32) {
     let mut p = POINT::default();
     unsafe {
         let _ = GetCursorPos(&mut p);
+        let mut process = 0;
+        GetWindowThreadProcessId(helper, Some(&mut process));
+        let _ = AllowSetForegroundWindow(process);
+        let _ = PostMessageW(Some(helper), what, WPARAM(p.x as usize), LPARAM(p.y as isize));
     }
-    let Ok(program) = std::env::current_exe() else { return };
-    let started = std::process::Command::new(program).args(["--desktop-menu", &p.x.to_string(), &p.y.to_string()]).spawn();
-    if let Ok(copy) = started {
-        unsafe {
-            let _ = AllowSetForegroundWindow(copy.id());
+}
+
+/// The right button went down: time to fill the menu, until it is let go.
+pub fn prepare_menu() {
+    if let Some(helper) = helper() {
+        tell(helper, WM_PREPARE);
+    }
+}
+
+/// Shows the menu where the mouse is.
+pub fn open_menu() {
+    match helper() {
+        Some(helper) => tell(helper, WM_OPEN),
+        // It is still busy with what was chosen last, or an extension crashed it.
+        None => {
+            let mut p = POINT::default();
+            let _ = unsafe { GetCursorPos(&mut p) };
+            start(Some(p));
         }
     }
 }
@@ -129,18 +184,70 @@ const SIZES: [(&str, i32); 3] = [("Large icons", 96), ("Medium icons", 48), ("Sm
 const COLUMNS: [(&str, PROPERTYKEY); 4] =
     [("Name", PKEY_ItemNameDisplay), ("Size", PKEY_Size), ("Type", PKEY_ItemTypeText), ("Date modified", PKEY_DateModified)];
 
+const HELPER: PCWSTR = w!("sotaUI desktop menu");
+/// The title of its window says whether it can show a menu right now.
+const READY: PCWSTR = w!("ready");
+const BUSY: PCWSTR = w!("busy");
+const WM_PREPARE: u32 = WM_APP + 1;
+const WM_OPEN: u32 = WM_APP + 2;
+
+thread_local! {
+    static WINDOW: Cell<HWND> = const { Cell::new(HWND(std::ptr::null_mut())) };
+    static ORDERS: RefCell<VecDeque<(u32, POINT)>> = const { RefCell::new(VecDeque::new()) };
+    static LEAVING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Orders are only written down here: they can arrive while a menu is still open.
+unsafe extern "system" fn procedure(hwnd: HWND, id: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    match id {
+        WM_PREPARE | WM_OPEN => ORDERS.with_borrow_mut(|o| o.push_back((id, POINT { x: w.0 as i32, y: l.0 as i32 }))),
+        WM_CLOSE => LEAVING.set(true),
+        _ => return unsafe { DefWindowProcW(hwnd, id, w, l) },
+    }
+    popup::close();
+    LRESULT(0)
+}
+
+fn say(title: PCWSTR) {
+    unsafe {
+        let _ = SetWindowTextW(WINDOW.get(), title);
+    }
+}
+
+/// `options` are the process this one belongs to, and a place if a menu is wanted right away.
 pub fn run(options: &[String]) -> Result<()> {
-    let number = |i: usize| options.get(i).and_then(|o| o.parse().ok()).unwrap_or(0);
-    let at = POINT { x: number(0), y: number(1) };
+    let number = |i: usize| options.get(i).and_then(|o| o.parse::<i32>().ok());
     unsafe {
         OleInitialize(None)?;
+        files::prefer_dark();
+        crate::layer::register()?;
+        let instance = GetModuleHandleW(None)?.into();
+        let class = WNDCLASSW { lpfnWndProc: Some(procedure), hInstance: instance, lpszClassName: HELPER, ..Default::default() };
+        if RegisterClassW(&class) == 0 {
+            return Err(Error::from_thread());
+        }
+        let none = WINDOW_EX_STYLE(0);
+        WINDOW.set(CreateWindowExW(none, HELPER, BUSY, WS_POPUP, 0, 0, 0, 0, None, None, Some(instance), None)?);
     }
-    files::prefer_dark();
-    crate::layer::register()?;
+    leave_with(number(0).unwrap_or(0) as u32);
     let painter = Painter::new()?;
-    show(&painter, at);
+    if let (Some(x), Some(y)) = (number(1), number(2)) {
+        show(&painter, prepare(POINT { x, y }), POINT { x, y });
+        say(BUSY);
+    }
+    let loaded = shell_menu::warm_up();
+    // The first text and the first shadow take the longest. Nobody sees this menu.
+    let first = Entry { id: OURS, text: "sotaUI".into(), sign: Sign::Symbol(symbols::GRID), ..Default::default() };
+    drop(popup::draw(&painter, Menu { buttons: vec![], entries: vec![Some(first)] }, POINT::default(), true));
+    // There is already another one if this one was only started because that was busy.
+    if helper().is_none() && !LEAVING.get() {
+        say(READY);
+        wait(&painter);
+    }
+    drop(loaded);
+    say(BUSY);
     // What was chosen may still be open, like a window with properties, or be copying files.
-    win::linger(Duration::from_secs(2));
+    win::linger(Duration::from_millis(300));
     win::keep_clipboard();
     unsafe {
         OleUninitialize();
@@ -148,7 +255,42 @@ pub fn run(options: &[String]) -> Result<()> {
     Ok(())
 }
 
-fn show(painter: &Painter, at: POINT) -> Option<()> {
+/// Ends this process soon after the taskbar has ended, in whatever way that happens.
+fn leave_with(process: u32) {
+    let window = WINDOW.get().0 as isize;
+    std::thread::spawn(move || unsafe {
+        if let Ok(handle) = OpenProcess(PROCESS_SYNCHRONIZE, false, process) {
+            WaitForSingleObject(handle, INFINITE);
+            let _ = CloseHandle(handle);
+        }
+        let _ = PostMessageW(Some(HWND(window as _)), WM_CLOSE, WPARAM(0), LPARAM(0));
+    });
+}
+
+fn wait(painter: &Painter) {
+    let mut message = MSG::default();
+    let mut prepared = None;
+    while !LEAVING.get() && unsafe { GetMessageW(&mut message, None, 0, 0) }.0 > 0 {
+        unsafe {
+            let _ = TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+        while let Some((order, at)) = ORDERS.with_borrow_mut(|o| o.pop_front()) {
+            if order == WM_PREPARE {
+                // A menu that was just closed may still be on the screen, and would shine through.
+                let _ = unsafe { DwmFlush() };
+                prepared = prepare(at).map(|(view, ready)| ((view, ready.draw(painter, at)), at));
+                continue;
+            }
+            // Something else is under the mouse if it was dragged.
+            let near = |from: POINT| (from.x - at.x).abs() < 5 && (from.y - at.y).abs() < 5;
+            let early = prepared.take().filter(|(_, from)| near(*from)).map(|(p, _)| p);
+            show(painter, early.or_else(|| prepare(at)), at);
+        }
+    }
+}
+
+fn prepare(at: POINT) -> Option<(IFolderView2, Ready)> {
     let view = selection::desktop()?;
     let on_file = select_at(&view, at);
     let folder = win::known_folder(&FOLDERID_Desktop).and_then(|p| p.to_str().map(str::to_string)).unwrap_or_default();
@@ -165,18 +307,24 @@ fn show(painter: &Painter, at: POINT) -> Option<()> {
         }
     }
     let (more, end) = if empty_place { (own_entries(&view), settings()) } else { (vec![], vec![]) };
-    let ask = Ask {
+    let ready = shell_menu::prepare(Ask {
         menu,
         owner: HWND::default(),
         at,
         empty_place,
-        folder: &folder,
+        folder,
         more,
         end,
         hide: &["display", "personalize", "refresh"],
         keyboard: true,
-    };
-    match shell_menu::show(painter, ask, &["rename"])? {
+        working: |on| say(if on { BUSY } else { READY }),
+    })?;
+    Some((view, ready))
+}
+
+fn show(painter: &Painter, prepared: Option<(IFolderView2, Ready)>, at: POINT) -> Option<()> {
+    let (view, ready) = prepared?;
+    match ready.show(painter, at, &["rename"])? {
         Answer::Verb(_) => unsafe { view.DoRename().ok()? },
         Answer::Ours(id) => act(&view, id)?,
         _ => {}

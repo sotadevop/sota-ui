@@ -8,7 +8,7 @@ use super::look::Do;
 use super::tab::allow_dark;
 use super::{Files, files, item};
 use crate::popup::{self, Entry, Menu, Sign};
-use crate::shell_menu::{self, Answer, Ask, OURS};
+use crate::shell_menu::{self, Answer, Ask, OURS, Ready};
 use crate::win;
 use sotaui_core::symbols;
 use windows::Win32::Foundation::*;
@@ -95,6 +95,23 @@ unsafe fn cover_frame(hwnd: HWND, dc: HDC) {
     }
 }
 
+/// A menu that was filled while the mouse button was still down.
+pub struct Prepared {
+    ready: Ready,
+    /// The selected folder, for "Open in new tab".
+    folder: Option<IShellItem>,
+    /// What was selected then. Only for the same files is the menu of use.
+    chosen: Option<(i32, i32)>,
+}
+
+/// How many files are selected, and the first one of them.
+fn chosen(view: &IFolderView2) -> Option<(i32, i32)> {
+    unsafe {
+        let count = view.ItemCount(SVGIO_SELECTION).ok()?;
+        Some((count, if count > 0 { view.GetSelectedItem(-1).ok()? } else { -1 }))
+    }
+}
+
 /// Lets the list of files show our menu instead of its own.
 pub fn take_over(list: HWND) {
     unsafe {
@@ -103,6 +120,15 @@ pub fn take_over(list: HWND) {
 }
 
 unsafe extern "system" fn list_procedure(hwnd: HWND, id: u32, w: WPARAM, l: LPARAM, _: usize, _: usize) -> LRESULT {
+    if id == WM_RBUTTONDOWN
+        && let Some(files) = files()
+    {
+        files.prepared.set(None);
+        // Arrives after the list has selected the file under the mouse.
+        unsafe {
+            let _ = PostMessageW(Some(files.window), super::WM_PREPARE, WPARAM(0), LPARAM(0));
+        }
+    }
     // The menu of the column titles stays with Windows: it chooses the columns.
     if id == WM_CONTEXTMENU && win::class_name(HWND(w.0 as _)) != "SysHeader32" && files().is_some_and(|f| f.list_menu(hwnd, l)) {
         return LRESULT(0);
@@ -121,21 +147,12 @@ fn nothing(_: HMENU, _: u32) -> Vec<Option<Entry>> {
 impl Files {
     /// The menu for the selected files, or for the folder itself.
     fn list_menu(&self, list: HWND, place: LPARAM) -> bool {
-        let Some(tab) = self.tab() else { return false };
-        let Some(view) = tab.view() else { return false };
-        unsafe {
-            let chosen = view.ItemCount(SVGIO_SELECTION).unwrap_or(0);
-            let Ok(shell_view) = view.cast::<IShellView>() else { return false };
-            let selected = if chosen > 0 { shell_view.GetItemObject::<IContextMenu>(SVGIO_SELECTION).ok() } else { None };
-            let empty_place = selected.is_none();
-            let Some(menu) = selected.or_else(|| shell_view.GetItemObject(SVGIO_BACKGROUND).ok()) else { return false };
-            // Tells the menu which window it is for, so folders open right here.
-            if let Ok(menu) = menu.cast::<IObjectWithSite>() {
-                let _ = menu.SetSite(&view);
-            }
-            let mut at = POINT { x: (place.0 & 0xffff) as i16 as i32, y: (place.0 >> 16 & 0xffff) as i16 as i32 };
-            if place.0 == -1 {
-                // Opened with the keyboard: next to the file.
+        let Some(view) = self.tab().and_then(|t| t.view()) else { return false };
+        let by_mouse = place.0 != -1;
+        let mut at = POINT { x: (place.0 & 0xffff) as i16 as i32, y: (place.0 >> 16 & 0xffff) as i16 as i32 };
+        if !by_mouse {
+            // Opened with the keyboard: next to the file.
+            unsafe {
                 let below = view.GetFocusedItem().and_then(|i| view.Item(i));
                 let near = below.and_then(|i| {
                     let at = view.GetItemPosition(i);
@@ -146,19 +163,55 @@ impl Files {
                 at = POINT { x: near.x + 40, y: near.y + 20 };
                 let _ = ClientToScreen(list, &mut at);
             }
-            let folder = if chosen == 1 { self.chosen_folder(&view) } else { None };
-            let more = if folder.is_some() { vec![own(1, "Open in new tab", Some(symbols::PLUS))] } else { vec![] };
-            let path = tab.path.borrow().clone();
-            let ask =
-                Ask { menu, owner: self.window, at, empty_place, folder: &path, more, end: vec![], hide: &[], keyboard: false };
-            match shell_menu::show(&self.painter, ask, &["rename"]) {
-                None => return false,
-                Some(Answer::Ours(_)) => self.open_tab(folder),
-                Some(Answer::Verb(_)) => _ = view.DoRename(),
-                Some(_) => {}
-            }
+        }
+        let early = self.prepared.take().filter(|p| by_mouse && p.chosen.is_some() && p.chosen == chosen(&view));
+        let Some(menu) = early.or_else(|| self.prepare(&view)) else { return false };
+        match menu.ready.show(&self.painter, at, &["rename"]) {
+            None => return false,
+            Some(Answer::Ours(_)) => self.open_tab(menu.folder),
+            Some(Answer::Verb(_)) => _ = unsafe { view.DoRename() },
+            Some(_) => {}
         }
         true
+    }
+
+    fn prepare(&self, view: &IFolderView2) -> Option<Prepared> {
+        unsafe {
+            let count = view.ItemCount(SVGIO_SELECTION).unwrap_or(0);
+            let shell_view = view.cast::<IShellView>().ok()?;
+            let selected = if count > 0 { shell_view.GetItemObject::<IContextMenu>(SVGIO_SELECTION).ok() } else { None };
+            let empty_place = selected.is_none();
+            let menu = selected.or_else(|| shell_view.GetItemObject(SVGIO_BACKGROUND).ok())?;
+            // Tells the menu which window it is for, so folders open right here.
+            if let Ok(menu) = menu.cast::<IObjectWithSite>() {
+                let _ = menu.SetSite(view);
+            }
+            let folder = if count == 1 { self.chosen_folder(view) } else { None };
+            let more = if folder.is_some() { vec![own(1, "Open in new tab", Some(symbols::PLUS))] } else { vec![] };
+            let ready = shell_menu::prepare(Ask {
+                menu,
+                owner: self.window,
+                at: POINT::default(),
+                empty_place,
+                folder: self.tab()?.path.borrow().clone(),
+                more,
+                end: vec![],
+                hide: &[],
+                keyboard: false,
+                working: |_| {},
+            })?;
+            Some(Prepared { ready, folder, chosen: chosen(view) })
+        }
+    }
+
+    /// The right button is down. The menu opens when it is let go, so there is a moment to fill it.
+    pub(super) fn prepare_menu(&self) {
+        if let Some(view) = self.tab().and_then(|t| t.view()) {
+            let mut at = POINT::default();
+            let _ = unsafe { GetCursorPos(&mut at) };
+            let prepared = self.prepare(&view);
+            self.prepared.set(prepared.map(|p| Prepared { ready: p.ready.draw(&self.painter, at), ..p }));
+        }
     }
 
     /// The selected item, if it is a folder.
@@ -190,8 +243,18 @@ impl Files {
         // There is no field for a new name here, and a folder that is only a place on the left
         // should not be deleted by accident.
         let hide = &["rename", "delete", "cut"];
-        let ask =
-            Ask { menu, owner: self.window, at, empty_place: false, folder: &path, more, end: vec![], hide, keyboard: false };
+        let ask = Ask {
+            menu,
+            owner: self.window,
+            at,
+            empty_place: false,
+            folder: path,
+            more,
+            end: vec![],
+            hide,
+            keyboard: false,
+            working: |_| {},
+        };
         match shell_menu::show(&self.painter, ask, &["open"]) {
             Some(Answer::Ours(_)) => self.open_tab(Some(folder)),
             Some(Answer::Verb(verb)) if verb == "open" => {

@@ -5,7 +5,7 @@
 
 use crate::apps;
 use crate::paint::{Painter, Surface};
-use crate::popup::{self, Entry, Menu, More, Sign};
+use crate::popup::{self, Drawn, Entry, Menu, More, Sign};
 use crate::win;
 use sotaui_core::glass::Image;
 use sotaui_core::{icon, menu, symbols};
@@ -22,22 +22,24 @@ use windows::core::*;
 const LAST: u32 = 0x6fff;
 pub const OURS: u32 = 0x7000;
 
-pub struct Ask<'a> {
+pub struct Ask {
     pub menu: IContextMenu,
     pub owner: HWND,
     pub at: POINT,
     /// The menu is for an empty place in a folder, not for files.
     pub empty_place: bool,
     /// The path of that folder, if it has one.
-    pub folder: &'a str,
+    pub folder: String,
     /// Our own entries, with numbers from `OURS` on. They come after the first one.
     pub more: Vec<Option<Entry>>,
     /// More of them, for the end of the menu.
     pub end: Vec<Option<Entry>>,
     /// Verbs that make no sense where this menu is.
-    pub hide: &'a [&'a str],
+    pub hide: &'static [&'static str],
     /// The menu belongs to a window of another program.
     pub keyboard: bool,
+    /// Told before and after something is done, which can take as long as copying files.
+    pub working: fn(bool),
 }
 
 #[derive(Debug, PartialEq)]
@@ -56,27 +58,107 @@ struct Reader<'a> {
     strange: Cell<bool>,
 }
 
-/// Shows the menu and does what was chosen, except for the verbs in `keep`. `None` if this menu
-/// cannot be shown by us.
-pub fn show(painter: &Painter, ask: Ask, keep: &[&str]) -> Option<Answer> {
-    unsafe {
-        let handle = CreatePopupMenu().ok()?;
-        let held = |k: VIRTUAL_KEY| GetAsyncKeyState(k.0 as i32) < 0;
-        let mut flags = CMF_NORMAL | CMF_EXPLORE;
-        if !ask.empty_place {
-            flags |= CMF_CANRENAME | CMF_ITEMMENU;
+/// A menu that is filled and only has to be shown. Filling it takes the most time, because every
+/// program that adds something is asked for it.
+pub struct Ready {
+    ask: Ask,
+    handle: HMENU,
+    /// `None` if this menu cannot be shown by us.
+    content: Option<Menu>,
+    drawn: Option<Drawn>,
+}
+
+impl Drop for Ready {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = DestroyMenu(self.handle);
         }
-        if held(VK_SHIFT) {
-            flags |= CMF_EXTENDEDVERBS;
+    }
+}
+
+pub fn prepare(ask: Ask) -> Option<Ready> {
+    let mut ready = Ready { handle: unsafe { CreatePopupMenu() }.ok()?, ask, content: None, drawn: None };
+    let ask = &ready.ask;
+    let held = |k: VIRTUAL_KEY| unsafe { GetAsyncKeyState(k.0 as i32) } < 0;
+    let mut flags = CMF_NORMAL | CMF_EXPLORE;
+    if !ask.empty_place {
+        flags |= CMF_CANRENAME | CMF_ITEMMENU;
+    }
+    if held(VK_SHIFT) {
+        flags |= CMF_EXTENDEDVERBS;
+    }
+    if unsafe { ask.menu.QueryContextMenu(ready.handle, 0, 1, LAST, flags) }.is_ok() {
+        let reader = Reader { menu: &ask.menu, strange: Cell::new(false) };
+        let content = arrange(reader.read(ready.handle, 0), &reader, ask);
+        // On the desktop there is no other menu to go back to, so there such entries are left out.
+        let possible = ask.keyboard || !reader.strange.get();
+        ready.content = possible.then_some(content);
+    }
+    Some(ready)
+}
+
+impl Ready {
+    /// Draws the menu ahead of time, for this place.
+    pub fn draw(mut self, painter: &Painter, at: POINT) -> Self {
+        if let Some(content) = &self.content {
+            self.drawn = popup::draw(painter, content.clone(), at, self.ask.keyboard);
         }
-        let answer = if ask.menu.QueryContextMenu(handle, 0, 1, LAST, flags).is_ok() {
-            let reader = Reader { menu: &ask.menu, strange: Cell::new(false) };
-            choose(painter, &ask, &reader, handle, keep)
-        } else {
-            None
+        self
+    }
+
+    /// Shows the menu and does what was chosen, except for the verbs in `keep`. `None` if this
+    /// menu cannot be shown by us.
+    pub fn show(mut self, painter: &Painter, at: POINT, keep: &[&str]) -> Option<Answer> {
+        self.ask.at = at;
+        let content = self.content.take()?;
+        let ask = &self.ask;
+        let reader = Reader { menu: &ask.menu, strange: Cell::new(false) };
+        let fill = |menu, index| reader.read(menu, index);
+        let id = match self.drawn.take().filter(|d| d.fits(at)) {
+            Some(drawn) => popup::open_drawn(painter, drawn, &fill),
+            None => popup::open(painter, content, ask.at, ask.keyboard, &fill),
         };
-        let _ = DestroyMenu(handle);
-        answer
+        let Some(id) = id else { return Some(Answer::Closed) };
+        if id >= OURS {
+            return Some(Answer::Ours(id));
+        }
+        let verb = reader.verb(id).to_lowercase();
+        if keep.contains(&verb.as_str()) {
+            return Some(Answer::Verb(verb));
+        }
+        (ask.working)(true);
+        invoke(ask, id);
+        (ask.working)(false);
+        Some(Answer::Done)
+    }
+}
+
+pub fn show(painter: &Painter, ask: Ask, keep: &[&str]) -> Option<Answer> {
+    let at = ask.at;
+    prepare(ask)?.show(painter, at, keep)
+}
+
+/// The programs that add entries are loaded when they are asked for the first time, which takes
+/// a while. This does it ahead of time. They stay loaded as long as the result is kept.
+pub fn warm_up() -> Vec<IContextMenu> {
+    unsafe {
+        let desktop = SHGetDesktopFolder().and_then(|d| d.CreateViewObject::<IContextMenu>(HWND::default()));
+        let menu_of = |path: std::path::PathBuf| {
+            let path = win::wide(path.to_str()?);
+            let item: IShellItem = SHCreateItemFromParsingName(PCWSTR(path.as_ptr()), None).ok()?;
+            item.BindToHandler::<_, IContextMenu>(None, &BHID_SFUIObject).ok()
+        };
+        // One for an empty place, a folder and a file: they have different entries.
+        let folder = win::known_folder(&FOLDERID_Documents).and_then(menu_of);
+        let file = std::env::current_exe().ok().and_then(menu_of);
+        let menus: Vec<_> = [desktop.ok(), folder, file].into_iter().flatten().collect();
+        for menu in &menus {
+            if let Ok(handle) = CreatePopupMenu() {
+                let _ = menu.QueryContextMenu(handle, 0, 1, LAST, CMF_NORMAL | CMF_EXPLORE);
+                let _ = DestroyMenu(handle);
+            }
+        }
+        menus
     }
 }
 
@@ -104,29 +186,10 @@ pub fn run(menu: &IContextMenu, owner: HWND, folder: &str, verb: &str) -> Result
     }
 }
 
-fn choose(painter: &Painter, ask: &Ask, reader: &Reader, handle: HMENU, keep: &[&str]) -> Option<Answer> {
-    let content = arrange(reader.read(handle, 0), reader, ask);
-    // On the desktop there is no other menu to go back to, so there such entries are left out.
-    if reader.strange.get() && !ask.keyboard {
-        return None;
-    }
-    let fill = |menu, index| reader.read(menu, index);
-    let Some(id) = popup::open(painter, content, ask.at, ask.keyboard, &fill) else { return Some(Answer::Closed) };
-    if id >= OURS {
-        return Some(Answer::Ours(id));
-    }
-    let verb = reader.verb(id).to_lowercase();
-    if keep.contains(&verb.as_str()) {
-        return Some(Answer::Verb(verb));
-    }
-    invoke(ask, id);
-    Some(Answer::Done)
-}
-
 fn invoke(ask: &Ask, id: u32) {
-    let folder = win::wide(ask.folder);
+    let folder = win::wide(&ask.folder);
     // A few old programs only look at this one.
-    let old = std::ffi::CString::new(ask.folder).ok().filter(|f| ask.folder.is_ascii() && !f.is_empty());
+    let old = std::ffi::CString::new(ask.folder.as_str()).ok().filter(|f| ask.folder.is_ascii() && !f.is_empty());
     let held = |k: VIRTUAL_KEY, flag| if unsafe { GetAsyncKeyState(k.0 as i32) } < 0 { flag } else { 0 };
     // Windows takes the number of an entry in place of a text.
     let number = (id - 1) as usize;

@@ -257,6 +257,13 @@ impl Shadow {
 
     /// `pieces` are relative to `x`/`y`, in design pixels.
     pub fn show(&mut self, pieces: &[Rect], radius: f32, x: i32, y: i32, scale: f32, opacity: f32) {
+        self.make(pieces, radius, scale);
+        let reach = (REACH * scale) as i32;
+        self.layer.show(x - reach, y - reach, opacity);
+    }
+
+    /// Draws the shadow, which takes longer than showing it.
+    pub fn make(&mut self, pieces: &[Rect], radius: f32, scale: f32) {
         let reach = (REACH * scale) as i32;
         if self.made_for != pieces {
             let right = pieces.iter().map(Rect::right).fold(0.0, f32::max);
@@ -272,6 +279,5 @@ impl Shadow {
             }
             self.made_for = pieces.to_vec();
         }
-        self.layer.show(x - reach, y - reach, opacity);
     }
 }

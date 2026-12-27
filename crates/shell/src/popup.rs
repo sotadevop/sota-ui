@@ -166,19 +166,31 @@ impl Sheet {
             whole,
             scrolled: 0.0,
         };
-        sheet.draw(p, k);
-        let area = [Rect::new(0.0, 0.0, width, height)];
-        sheet.shadow.show(&area, RADIUS, x, y, k, 1.0);
-        sheet.shadow.layer.place_behind(&sheet.layer);
+        sheet.paint_layer(p, k);
+        sheet.shadow.make(&sheet.area(), RADIUS, k);
         Some(sheet)
     }
 
-    fn draw(&mut self, p: &Painter, k: f32) {
-        let (w, h) = ((self.width * k).ceil() as i32, (self.height * k).ceil() as i32);
+    fn area(&self) -> [Rect; 1] {
+        [Rect::new(0.0, 0.0, self.width, self.height)]
+    }
+
+    fn show(&mut self, k: f32) {
         let (x, y) = (self.layer.x, self.layer.y);
+        self.layer.show(x, y, 1.0);
+        self.shadow.show(&self.area(), RADIUS, x, y, k, 1.0);
+        self.shadow.layer.place_behind(&self.layer);
+    }
+
+    fn draw(&mut self, p: &Painter, k: f32) {
+        self.paint_layer(p, k);
+        self.layer.show(self.layer.x, self.layer.y, 1.0);
+    }
+
+    fn paint_layer(&mut self, p: &Painter, k: f32) {
+        let (w, h) = ((self.width * k).ceil() as i32, (self.height * k).ceil() as i32);
         let mut layer = std::mem::replace(&mut self.layer, Layer::empty());
         layer.paint(p, w, h, k, |c| self.paint(c));
-        layer.show(x, y, 1.0);
         self.layer = layer;
     }
 
@@ -324,15 +336,49 @@ enum Next {
     Chosen(u32),
 }
 
-thread_local!(static IS_OPEN: Cell<bool> = const { Cell::new(false) });
+thread_local! {
+    static IS_OPEN: Cell<bool> = const { Cell::new(false) };
+    static CLOSING: Cell<bool> = const { Cell::new(false) };
+}
 
-/// Shows a menu and waits for the answer. `keyboard`: the menu takes the keyboard, because the
-/// window it belongs to is part of another program.
+/// Closes the open menu of this thread, if there is one.
+pub fn close() {
+    CLOSING.set(IS_OPEN.get());
+}
+
+/// A menu that is drawn already, but not on the screen yet.
+pub struct Drawn {
+    sheet: Sheet,
+    screen: Screen,
+    at: POINT,
+    keyboard: bool,
+}
+
+impl Drawn {
+    /// Whether the mouse is still where the menu was drawn for. A hand is never quite still.
+    pub fn fits(&self, at: POINT) -> bool {
+        (self.at.x - at.x).abs() < 5 && (self.at.y - at.y).abs() < 5
+    }
+}
+
+/// `keyboard`: the menu takes the keyboard, because the window it belongs to is part of another
+/// program.
+pub fn draw(painter: &Painter, content: Menu, at: POINT, keyboard: bool) -> Option<Drawn> {
+    let screen = Screen::at(at);
+    let sheet = Sheet::new(painter, content, (at.x, at.y), None, &screen, keyboard)?;
+    Some(Drawn { sheet, screen, at, keyboard })
+}
+
+/// Shows a menu and waits for the answer.
 pub fn open(painter: &Painter, content: Menu, at: POINT, keyboard: bool, fill: Fill) -> Option<u32> {
+    open_drawn(painter, draw(painter, content, at, keyboard)?, fill)
+}
+
+pub fn open_drawn(painter: &Painter, drawn: Drawn, fill: Fill) -> Option<u32> {
     if IS_OPEN.replace(true) {
         return None;
     }
-    let screen = Screen::at(at);
+    let Drawn { sheet, screen, at, keyboard } = drawn;
     let mut open = Open {
         painter,
         screen,
@@ -343,17 +389,18 @@ pub fn open(painter: &Painter, content: Menu, at: POINT, keyboard: bool, fill: F
         front: HWND::default(),
         was_front: false,
     };
-    let answer = open.run(content, at, keyboard);
+    let answer = open.run(sheet, keyboard);
     // Whatever the closed windows still had to say.
     drop(open);
     while layer::next().is_some() {}
+    CLOSING.set(false);
     IS_OPEN.set(false);
     answer
 }
 
 impl Open<'_> {
-    fn run(&mut self, content: Menu, at: POINT, keyboard: bool) -> Option<u32> {
-        let first = Sheet::new(self.painter, content, (at.x, at.y), None, &self.screen, keyboard)?;
+    fn run(&mut self, mut first: Sheet, keyboard: bool) -> Option<u32> {
+        first.show(self.screen.scale);
         let host = first.layer.hwnd;
         self.sheets.push(first);
         mouse_pressed();
@@ -403,7 +450,7 @@ impl Open<'_> {
                     Next::Stay
                 }
             };
-            let mut next = next;
+            let mut next = if CLOSING.take() { Next::Close } else { next };
             while let (Next::Stay, Some(m)) = (&next, layer::next()) {
                 next = self.handle(m);
             }
@@ -515,7 +562,8 @@ impl Open<'_> {
         let y = s.layer.y + ((s.items[item].rect.y - s.scrolled) * k) as i32;
         let beside = (s.layer.x + (4.0 * k) as i32, s.layer.x + ((s.width - 4.0) * k) as i32);
         let content = Menu { buttons: vec![], entries: menu::tidy(entries) };
-        let Some(new) = Sheet::new(self.painter, content, (0, y), Some(beside), &self.screen, false) else { return false };
+        let Some(mut new) = Sheet::new(self.painter, content, (0, y), Some(beside), &self.screen, false) else { return false };
+        new.show(k);
         self.sheets.push(new);
         self.sheets[sheet].opened = Some(item);
         self.sheets[sheet].over = Some(item);

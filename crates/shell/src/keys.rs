@@ -32,6 +32,8 @@ pub const FILES: usize = 10;
 pub const SWITCH_SHOW: usize = 11;
 /// Sent by `desktop.rs`: the right mouse button was used on the desktop.
 pub const DESKTOP_MENU: usize = 12;
+/// The button went down, so the menu will be needed in a moment.
+pub const DESKTOP_PREPARE: usize = 13;
 
 /// What to listen to.
 pub const WINDOWS_KEY: u32 = 1;

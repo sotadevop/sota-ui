@@ -224,6 +224,7 @@ impl Ui {
     fn open_panel(&mut self, shows: Shows, state: State, content: Content, place: Place) {
         let scale = self.screen.scale;
         let old = self.panel.take();
+        let was_open = old.is_some();
         // The same panel in another size does not slide in again.
         let again = old.as_ref().is_some_and(|p| p.shows == shows);
         if !again && old.as_ref().is_some_and(|p| matches!(p.shows, Shows::Start | Shows::Search)) {
@@ -233,6 +234,8 @@ impl Ui {
             Some(old) => old.before,
             None => unsafe { GetForegroundWindow() },
         };
+        // Something of ours that is only now leaving the screen.
+        let leaving = was_open || self.tip.is_visible();
         self.peek_over(shows);
         self.hide_tip();
         if matches!(place, Place::Above(_)) {
@@ -279,7 +282,9 @@ impl Ui {
         let behind = if at_once {
             None
         } else {
-            let _ = unsafe { DwmFlush() };
+            if leaving {
+                let _ = unsafe { DwmFlush() };
+            }
             let picture = Surface::screenshot(x, top, room_width, room_height);
             picture.and_then(|i| self.painter.picture(&glass::frost(&i, 34.0 * scale, 1.7)))
         };
@@ -304,7 +309,7 @@ impl Ui {
             held: None,
             grabbed: None,
             moved: (0, 0),
-            opened: if again || shows == Shows::Switcher {
+            opened: if again || matches!(shows, Shows::Switcher | Shows::Menu(_) | Shows::Picker(_)) {
                 opened.checked_sub(Duration::from_millis(250)).unwrap_or(opened)
             } else {
                 opened

@@ -211,6 +211,8 @@ pub struct Ui {
     in_use_news: std::sync::mpsc::Receiver<InUse>,
     /// An almost invisible line at the bottom of the screen that brings the bar back.
     edge: Layer,
+    /// Where the mouse was when that line appeared.
+    edge_mouse: POINT,
     /// 0 when the bar is on the screen, 1 when it is out of view.
     away: f32,
     hidden: bool,
@@ -293,6 +295,7 @@ impl Ui {
             in_use: InUse::default(),
             in_use_news: in_use::watch(poster(host, WM_IN_USE)),
             edge: Layer::new(Kind::Bar)?,
+            edge_mouse: POINT::default(),
             away: 0.0,
             hidden: false,
             last_use: Instant::now(),

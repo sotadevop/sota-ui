@@ -23,6 +23,7 @@ impl Ui {
                 }
             }
             keys::FILES => _ = win::open_files(&[]),
+            keys::DESKTOP_PREPARE => desktop::prepare_menu(),
             keys::DESKTOP_MENU => desktop::open_menu(),
             keys::PREVIEW => self.toggle_preview(),
             keys::PREVIEW_CLOSE => self.close_preview(),

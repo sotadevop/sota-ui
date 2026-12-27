@@ -51,6 +51,7 @@ const RECYCLE_BIN: &str = "::{645FF040-5081-101B-9F08-00AA002F954E}";
 
 const WM_ICONS: u32 = WM_APP + 1;
 const WM_MOVED: u32 = WM_APP + 2;
+const WM_PREPARE: u32 = WM_APP + 3;
 const TIMER_FOOT: usize = 1;
 const TIMER_RENAME: usize = 2;
 const TIMER_SELECT: usize = 3;
@@ -92,6 +93,7 @@ struct Files {
     new_folder: RefCell<Option<std::path::PathBuf>>,
     /// A file to select once the list has it, and how often that was tried.
     select: RefCell<Option<(std::path::PathBuf, u32)>>,
+    prepared: Cell<Option<menu::Prepared>>,
 }
 
 thread_local!(static FILES: RefCell<Option<Rc<Files>>> = const { RefCell::new(None) });
@@ -144,6 +146,18 @@ pub fn run(options: &[String]) -> Result<()> {
         crate::layer::register()?;
         menu::watch();
         files.set_up(options);
+        // On a thread of its own, so the window does not wait for it.
+        std::thread::spawn(|| {
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            if OleInitialize(None).is_ok() {
+                let loaded = shell_menu::warm_up();
+                let mut message = MSG::default();
+                while GetMessageW(&mut message, None, 0, 0).0 > 0 {
+                    DispatchMessageW(&message);
+                }
+                drop(loaded);
+            }
+        });
         let mut message = MSG::default();
         while GetMessageW(&mut message, None, 0, 0).0 > 0 {
             if files.takes(&message) {
@@ -236,6 +250,7 @@ impl Files {
                 loader: Loader::new(ready),
                 new_folder: Default::default(),
                 select: Default::default(),
+                prepared: Default::default(),
             })
         }
     }
@@ -955,6 +970,7 @@ impl Files {
             }
             WM_NCRBUTTONUP if w.0 as u32 == HTCAPTION => self.window_menu(POINT { x, y }),
             WM_ICONS => self.take_icons(),
+            WM_PREPARE => self.prepare_menu(),
             WM_MOVED => {
                 self.moved();
                 if self.select.borrow().is_some() {

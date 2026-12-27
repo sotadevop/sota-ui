@@ -432,6 +432,7 @@ impl Ui {
         keys::want(all);
         takeover::ON.store(c.replace_explorer, std::sync::atomic::Ordering::Relaxed);
         desktop::listen(c.desktop_menu && !self.fullscreen);
+        desktop::keep_ready(c.desktop_menu);
         let with = match c.search_keys {
             SearchKeys::CtrlSpace => MOD_CONTROL,
             SearchKeys::AltSpace => MOD_ALT,

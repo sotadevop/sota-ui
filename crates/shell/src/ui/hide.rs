@@ -74,7 +74,8 @@ impl Ui {
         }
     }
 
-    /// The bar with a little space around it, all the way down to the edge of the screen.
+    /// The bar with a little space around it, and the whole edge of the screen: whoever brought the
+    /// bar up at one end of the edge still wants it. Otherwise it would leave and come right back.
     fn pointer_at_bar(&self) -> bool {
         let mut p = POINT::default();
         if unsafe { GetCursorPos(&mut p) }.is_err() {
@@ -83,7 +84,12 @@ impl Ui {
         let near = (12.0 * self.screen.scale) as i32;
         let width = (self.bar.width() * self.screen.scale) as i32;
         let inside = p.x >= self.bar_x - near && p.x < self.bar_x + width + near;
-        inside && p.y >= self.bar_y - near && p.y <= self.screen.full.bottom
+        (inside && p.y >= self.bar_y - near && p.y <= self.screen.full.bottom) || self.is_at_edge(p)
+    }
+
+    fn is_at_edge(&self, p: POINT) -> bool {
+        let all = self.screen.full;
+        (all.bottom - 3..=all.bottom).contains(&p.y) && p.x >= all.left && p.x < all.right
     }
 
     /// The line is two pixels high and as good as invisible, but the mouse can touch it.
@@ -94,11 +100,15 @@ impl Ui {
         let width = self.screen.width();
         self.edge.paint(&self.painter, width, 2, 1.0, |c| c.fill(Rect::new(0.0, 0.0, width as f32, 2.0), 0.0, rgb(0, 0.005)));
         self.edge.show(self.screen.full.left, self.screen.full.bottom - 2, 1.0);
+        let _ = unsafe { GetCursorPos(&mut self.edge_mouse) };
     }
 
     pub(super) fn handle_edge(&mut self, m: Message) {
         // Passing by on the way to something else should not bring the bar up.
-        if m.id == WM_MOUSEMOVE {
+        // Windows also reports a mouse that rests while a window appears under it.
+        let mut p = POINT::default();
+        let moved = unsafe { GetCursorPos(&mut p) }.is_ok() && p != self.edge_mouse;
+        if m.id == WM_MOUSEMOVE && moved {
             unsafe {
                 SetTimer(Some(self.host), TIMER_EDGE, 90, None);
             }
@@ -111,7 +121,7 @@ impl Ui {
             let _ = KillTimer(Some(self.host), TIMER_EDGE);
             let _ = GetCursorPos(&mut p);
         }
-        if p.y >= self.screen.full.bottom - 3 && p.x >= self.screen.full.left && p.x < self.screen.full.right {
+        if self.is_at_edge(p) {
             // Time to get from the edge to the bar.
             self.reveal();
             self.last_use = Instant::now() + Duration::from_millis(500);
