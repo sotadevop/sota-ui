@@ -1,0 +1,49 @@
+# Tests and builds sotaUI on a real Windows and keeps the exe as a downloadable artifact.
+# It never publishes anything: no tokens or secrets are used.
+name: Build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Rust
+        run: rustup toolchain install stable --profile minimal --component clippy --no-self-update
+
+      - name: Test
+        run: cargo test --workspace
+
+      - name: Lint
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Build
+        run: cargo build --release
+
+      - name: Try it on this Windows
+        shell: pwsh
+        run: ./scripts/try.ps1 -Exe target/release/sotaui.exe -Out try
+
+      - name: Keep the exe
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: sotaui
+          path: target/release/sotaui.exe
+
+      - name: Keep the pictures
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: try
+          path: try

@@ -1,0 +1,163 @@
+//! Network, sound, battery and time.
+
+use crate::layer::WM_STATUS;
+use std::ffi::c_void;
+use windows::Win32::Foundation::*;
+use windows::Win32::Globalization::*;
+use windows::Win32::Media::Audio::Endpoints::*;
+use windows::Win32::Media::Audio::*;
+use windows::Win32::NetworkManagement::IpHelper::*;
+use windows::Win32::Networking::WinSock::AF_UNSPEC;
+use windows::Win32::System::Com::*;
+use windows::Win32::System::Power::*;
+use windows::Win32::System::SystemInformation::GetLocalTime;
+use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
+use windows::core::*;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Network {
+    #[default]
+    None,
+    Wifi,
+    Cable,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Battery {
+    /// 0 to 100.
+    pub percent: u8,
+    pub charging: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Status {
+    pub network: Network,
+    /// 0 to 1; `None` when muted or without speakers.
+    pub volume: Option<f32>,
+    /// `None` on desktop computers.
+    pub battery: Option<Battery>,
+    pub time: String,
+    pub date: String,
+}
+
+pub struct Reader {
+    sound: Option<IAudioEndpointVolume>,
+    /// Tells the main loop when somebody changes the volume.
+    listener: IAudioEndpointVolumeCallback,
+}
+
+#[implement(IAudioEndpointVolumeCallback)]
+struct Listener(isize);
+
+impl IAudioEndpointVolumeCallback_Impl for Listener_Impl {
+    fn OnNotify(&self, _: *mut AUDIO_VOLUME_NOTIFICATION_DATA) -> Result<()> {
+        notify(self.0);
+        Ok(())
+    }
+}
+
+unsafe extern "system" fn network_changed(host: *const c_void, _: *const MIB_IPINTERFACE_ROW, _: MIB_NOTIFICATION_TYPE) {
+    notify(host as isize);
+}
+
+fn notify(host: isize) {
+    unsafe {
+        let _ = PostMessageW(Some(HWND(host as _)), WM_STATUS, WPARAM(0), LPARAM(0));
+    }
+}
+
+impl Reader {
+    /// `host` gets a `WM_STATUS` message whenever the sound or the network changes.
+    pub fn new(host: HWND) -> Self {
+        let mut handle = HANDLE::default();
+        unsafe {
+            let _ = NotifyIpInterfaceChange(AF_UNSPEC, Some(network_changed), Some(host.0), 0, &mut handle);
+        }
+        Self { sound: None, listener: Listener(host.0 as isize).into() }
+    }
+
+    pub fn read(&mut self) -> Status {
+        let (time, date) = now();
+        Status { network: network(), volume: self.volume(), battery: battery(), time, date }
+    }
+
+    /// Finds the speakers again if they were unplugged.
+    fn volume(&mut self) -> Option<f32> {
+        unsafe {
+            if self.sound.as_ref().is_some_and(|s| s.GetMute().is_err()) {
+                self.sound = None;
+            }
+            if self.sound.is_none() {
+                self.sound = speakers();
+                if let Some(sound) = &self.sound {
+                    let _ = sound.RegisterControlChangeNotify(&self.listener);
+                }
+            }
+            let sound = self.sound.as_ref()?;
+            if sound.GetMute().ok()?.as_bool() { None } else { sound.GetMasterVolumeLevelScalar().ok() }
+        }
+    }
+
+    /// Turns the volume up or down a little, for the mouse wheel.
+    pub fn change_volume(&mut self, by: f32) {
+        self.volume();
+        if let Some(sound) = &self.sound {
+            unsafe {
+                if let Ok(now) = sound.GetMasterVolumeLevelScalar() {
+                    let _ = sound.SetMasterVolumeLevelScalar((now + by).clamp(0.0, 1.0), std::ptr::null());
+                    let _ = sound.SetMute(false, std::ptr::null());
+                }
+            }
+        }
+    }
+}
+
+unsafe fn speakers() -> Option<IAudioEndpointVolume> {
+    unsafe {
+        let all: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
+        all.GetDefaultAudioEndpoint(eRender, eMultimedia).ok()?.Activate(CLSCTX_ALL, None).ok()
+    }
+}
+
+/// The kind of connection that leads to the internet. Only asks Windows' own table; nothing is
+/// sent anywhere. The address just means "anywhere outside".
+fn network() -> Network {
+    const OUTSIDE: u32 = u32::from_le_bytes([1, 1, 1, 1]);
+    unsafe {
+        let mut index = 0;
+        if GetBestInterface(OUTSIDE, &mut index) != 0 {
+            return Network::None;
+        }
+        let mut row = MIB_IF_ROW2 { InterfaceIndex: index, ..Default::default() };
+        if GetIfEntry2(&mut row).is_err() {
+            return Network::None;
+        }
+        if row.Type == IF_TYPE_IEEE80211 { Network::Wifi } else { Network::Cable }
+    }
+}
+
+fn battery() -> Option<Battery> {
+    let mut s = SYSTEM_POWER_STATUS::default();
+    unsafe { GetSystemPowerStatus(&mut s).ok()? };
+    // 128 means "no battery", 255 "unknown".
+    (s.BatteryFlag & 128 == 0 && s.BatteryLifePercent <= 100)
+        .then_some(Battery { percent: s.BatteryLifePercent, charging: s.ACLineStatus == 1 })
+}
+
+/// Time and date the way this user's Windows writes them.
+fn now() -> (String, String) {
+    unsafe {
+        let t = GetLocalTime();
+        let mut buffer = [0u16; 64];
+        let n = GetTimeFormatEx(None, TIME_NOSECONDS, Some(&t), None, Some(&mut buffer));
+        let time = String::from_utf16_lossy(&buffer[..(n.max(1) - 1) as usize]);
+        let n = GetDateFormatEx(None, ENUM_DATE_FORMATS_FLAGS(0), Some(&t), w!("ddd d MMM"), Some(&mut buffer), None);
+        (time, String::from_utf16_lossy(&buffer[..(n.max(1) - 1) as usize]))
+    }
+}
+
+/// Milliseconds until the clock has to change.
+pub fn until_next_minute() -> u32 {
+    let t = unsafe { GetLocalTime() };
+    60_000 - (t.wSecond as u32 * 1000 + t.wMilliseconds as u32).min(59_900) + 20
+}
