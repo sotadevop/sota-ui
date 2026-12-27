@@ -65,6 +65,11 @@ jobs:
         shell: pwsh
         run: ./scripts/try.ps1 -Exe files/sotaui.exe -Out try
 
+      - name: Write the pictures into the log
+        if: always()
+        shell: pwsh
+        run: ./scripts/pictures-to-log.ps1 -Folder try
+
       - name: Keep the pictures
         if: always()
         uses: actions/upload-artifact@v7

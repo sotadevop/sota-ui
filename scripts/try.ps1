@@ -61,6 +61,8 @@ function Expect($what, $is, $want) {
 }
 function Start-Ui { $p = Start-Process $Exe -PassThru; Start-Sleep 6; if ($p.HasExited) { throw "sotaUI stopped by itself, code $($p.ExitCode)" }; $p }
 
+$failed = $false
+try {
 if (-not (Get-Process explorer -ErrorAction SilentlyContinue)) { Start-Process explorer; Start-Sleep 8 }
 $state = [Win]::State()
 Write-Host "Windows taskbar visible: $(Taskbar), state $state"
@@ -88,9 +90,14 @@ Expect 'sotaUI has closed' $p.HasExited $true
 Expect 'taskbar after closing sotaUI' (Taskbar) $true
 Expect 'taskbar state after closing sotaUI' ([Win]::State()) $state
 Expect 'copies of sotaUI still running' @(Get-Process sotaui -ErrorAction SilentlyContinue).Count 0
+} catch {
+  Write-Host "FAILED: $_"
+  $failed = $true
+  Get-Process sotaui -ErrorAction SilentlyContinue | Stop-Process -Force
+}
 
 # ---------------------------------------------------------------- how it looks and reacts
-# Nothing below stops the script: every step only leaves a picture or a line of text behind.
+# Nothing below counts as a failure: every step only leaves a picture or a line of text behind.
 $ErrorActionPreference = 'Continue'
 $demo = Join-Path $env:PUBLIC 'Demo'
 New-Item -ItemType Directory -Force "$demo\Folder" | Out-Null
@@ -165,4 +172,5 @@ Start-Sleep -Milliseconds 400; Picture '16-over-admin'
 Write-Host "in front now: $([Win]::Title([Win]::GetForegroundWindow()))"
 Picture '17-after'
 Get-Process sotaui -ErrorAction SilentlyContinue | Stop-Process -Force
+if ($failed) { exit 1 }
 exit 0
