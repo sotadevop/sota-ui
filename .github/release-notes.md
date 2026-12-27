@@ -1,13 +1,14 @@
-sotaUI is now more than a taskbar.
+Everything from the second round of feedback.
 
-- The taskbar hides itself, and windows use the whole screen. Move the mouse to the bottom edge to bring it back.
-- Our own Start, calendar with a timer and notifications, and quick settings with the icons of background apps.
-- Search bar on **Ctrl + Space**. Right-click the clock, then **Keys...** to change the keys.
-- Window switcher on Alt + Tab.
-- Groups: the small grid of its apps, or a symbol with a background colour of your choice.
-- File preview: select a file and press Space.
-- File explorer with tabs, search and a sidebar, on Windows key + E.
-- A sign on the bar when an app uses the microphone or the camera.
+- **Window switcher:** Alt + Tab no longer waits, and also works over programs that run as administrator.
+- **One file explorer:** ours takes the place of the one from Windows, with one icon. Folders that other programs open appear in it too. To get the old one back, right-click the clock, then **Keys...**.
+- The file explorer has one background colour, shows clearly what is selected, and has no light lines around it.
+- **File preview:** Space plays videos and music. It can fill the screen, and moves when you drag its top.
+- **Quick settings:** click **Edit** to add, remove and drag things around.
+- **The bar:** right-click the clock, then **Customize the bar...** to choose what it shows.
+- **Notifications:** the calendar shows all of them. Click one to open its app.
+
+New since 0.1: auto-hide, our own Start, search on Ctrl + Space, calendar, quick settings, window switcher, file explorer and file preview.
 
 The normal Windows taskbar is hidden while sotaUI runs and comes back when it closes: right-click the clock, then **Close sotaUI**. Turn off Windhawk taskbar mods first.
 

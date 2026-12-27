@@ -57,6 +57,19 @@ impl IAudioEndpointVolumeCallback_Impl for Listener_Impl {
     }
 }
 
+/// Whether the microphone is on. `None` without a microphone.
+pub fn microphone_on() -> Option<bool> {
+    unsafe { endpoint(eCapture)?.GetMute().ok().map(|quiet| !quiet.as_bool()) }
+}
+
+pub fn set_microphone(on: bool) {
+    unsafe {
+        if let Some(microphone) = endpoint(eCapture) {
+            let _ = microphone.SetMute(!on, std::ptr::null());
+        }
+    }
+}
+
 unsafe extern "system" fn network_changed(host: *const c_void, _: *const MIB_IPINTERFACE_ROW, _: MIB_NOTIFICATION_TYPE) {
     notify(host as isize);
 }
@@ -77,8 +90,8 @@ impl Reader {
         Self { sound: None, listener: Listener(host.0 as isize).into() }
     }
 
-    pub fn read(&mut self) -> Status {
-        let (time, date) = now();
+    pub fn read(&mut self, seconds: bool) -> Status {
+        let (time, date) = now(seconds);
         Status { network: network(), volume: self.volume(), battery: battery(), time, date }
     }
 
@@ -89,7 +102,7 @@ impl Reader {
                 self.sound = None;
             }
             if self.sound.is_none() {
-                self.sound = speakers();
+                self.sound = endpoint(eRender);
                 if let Some(sound) = &self.sound {
                     let _ = sound.RegisterControlChangeNotify(&self.listener);
                 }
@@ -134,10 +147,11 @@ impl Reader {
     }
 }
 
-unsafe fn speakers() -> Option<IAudioEndpointVolume> {
+/// The speakers or the microphone that Windows uses.
+unsafe fn endpoint(way: EDataFlow) -> Option<IAudioEndpointVolume> {
     unsafe {
         let all: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
-        all.GetDefaultAudioEndpoint(eRender, eMultimedia).ok()?.Activate(CLSCTX_ALL, None).ok()
+        all.GetDefaultAudioEndpoint(way, eMultimedia).ok()?.Activate(CLSCTX_ALL, None).ok()
     }
 }
 
@@ -167,11 +181,12 @@ fn battery() -> Option<Battery> {
 }
 
 /// Time and date the way this user's Windows writes them.
-fn now() -> (String, String) {
+fn now(seconds: bool) -> (String, String) {
     unsafe {
         let t = GetLocalTime();
         let mut buffer = [0u16; 64];
-        let n = GetTimeFormatEx(None, TIME_NOSECONDS, Some(&t), None, Some(&mut buffer));
+        let how = if seconds { TIME_FORMAT_FLAGS(0) } else { TIME_NOSECONDS };
+        let n = GetTimeFormatEx(None, how, Some(&t), None, Some(&mut buffer));
         let time = String::from_utf16_lossy(&buffer[..(n.max(1) - 1) as usize]);
         let n = GetDateFormatEx(None, ENUM_DATE_FORMATS_FLAGS(0), Some(&t), w!("ddd d MMM"), Some(&mut buffer), None);
         (time, String::from_utf16_lossy(&buffer[..(n.max(1) - 1) as usize]))
@@ -213,8 +228,11 @@ pub fn day_of(when: u64) -> String {
 }
 
 /// Milliseconds until the clock has to change.
-pub fn until_next_minute() -> u32 {
+pub fn until_next_tick(seconds: bool) -> u32 {
     let t = unsafe { GetLocalTime() };
+    if seconds {
+        return 1000 - (t.wMilliseconds as u32).min(990) + 5;
+    }
     60_000 - (t.wSecond as u32 * 1000 + t.wMilliseconds as u32).min(59_900) + 20
 }
 

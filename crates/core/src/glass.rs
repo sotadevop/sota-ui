@@ -168,14 +168,31 @@ pub fn shadow(
     }
     let mut out = Image::new(width, height);
     for y in 0..height {
-        for x in 0..width {
-            let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+        let py = y as f32 + 0.5;
+        // Most of the picture is the empty part under the glass. It is skipped: only at the height
+        // of the round corners it starts a little further in.
+        let empty = rects.iter().find(|r| py > r.1 + 1.0 && py < r.1 + r.3 - 1.0).map(|r| {
+            let straight = py > r.1 + corner && py < r.1 + r.3 - corner;
+            let side = if straight { 1.0 } else { corner + 1.0 };
+            ((r.0 + side).ceil() as usize, (r.0 + r.2 - side).max(0.0) as usize)
+        });
+        let mut x = 0;
+        while x < width {
+            if let Some((from, to)) = empty
+                && x == from
+                && to > from
+            {
+                x = to;
+                continue;
+            }
+            let px = x as f32 + 0.5;
             let hole = rects.iter().map(|r| coverage(px, py, *r, corner, 1.0)).fold(0.0, f32::max);
             let alpha = sample(&mask, w, h, px / Q as f32 - 0.5, py / Q as f32 - 0.5) / 255.0 * rgba[3] * (1.0 - hole);
             let i = (y * width + x) * 4;
             for (c, v) in [rgba[2], rgba[1], rgba[0], 1.0].into_iter().enumerate() {
                 out.pixels[i + c] = (v * alpha * 255.0 + 0.5) as u8;
             }
+            x += 1;
         }
     }
     out
@@ -201,6 +218,24 @@ fn sample(mask: &[u8], w: usize, h: usize, x: f32, y: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shadow_is_empty_under_the_glass_and_soft_around_it() {
+        for rects in [vec![(40.0, 30.0, 120.0, 60.0)], vec![(20.0, 30.0, 60.0, 60.0), (110.0, 30.0, 70.0, 60.0)]] {
+            let image = shadow(200, 140, &rects, 14.0, 6.0, 20.0, [0.0, 0.0, 0.0, 0.5]);
+            for y in 0..140 {
+                for x in 0..200 {
+                    let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+                    let hole = rects.iter().map(|r| coverage(px, py, *r, 14.0, 1.0)).fold(0.0, f32::max);
+                    let alpha = image.pixels[(y * 200 + x) * 4 + 3];
+                    let near =
+                        rects.iter().any(|r| px > r.0 + 14.0 && px < r.0 + r.2 - 14.0 && py > r.1 + r.3 && py < r.1 + r.3 + 6.0);
+                    assert!(hole < 1.0 || alpha == 0, "{x} {y}");
+                    assert!(!near || alpha > 20, "{x} {y}");
+                }
+            }
+        }
+    }
 
     fn halves() -> Image {
         let mut img = Image::new(64, 32);

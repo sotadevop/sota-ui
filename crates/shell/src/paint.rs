@@ -308,7 +308,7 @@ impl Canvas<'_> {
         }
     }
 
-    /// Dark glass: the blurred background, a dark tint, and light on the edge. `from` is the part
+    /// Dark glass: the blurred background and a dark tint, without any line around it. `from` is the part
     /// of the blurred picture that is behind the panel, from 0 to 1 in both directions.
     pub fn glass(&self, r: Rect, radius: f32, behind: Option<(&Picture, Rect)>, tint: (Color, Color)) {
         if let Some((picture, from)) = behind {
@@ -317,7 +317,6 @@ impl Canvas<'_> {
             self.fill(r, radius, rgb(0x0a1222, 1.0));
         }
         self.fill_gradient(r, radius, tint.0, tint.1);
-        self.edge_light(r, radius, 0.32, 0.1);
     }
 
     fn textured(&self, picture: &Picture, r: Rect, radius: f32, from: Rect, opacity: f32) {
@@ -448,7 +447,7 @@ impl Surface {
             StretchBlt(small.dc, 0, 0, sw, sh, Some(self.dc), from.left, from.top, w, h, SRCCOPY).ok().ok()?;
         }
         let mut pixels = small.pixels().to_vec();
-        pixels.chunks_exact_mut(4).for_each(|p| p[3] = 255);
+        pixels.as_chunks_mut::<4>().0.iter_mut().for_each(|p| p[3] = 255);
         Image::from_pixels(small.width as usize, small.height as usize, pixels)
     }
 

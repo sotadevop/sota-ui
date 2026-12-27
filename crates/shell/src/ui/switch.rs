@@ -1,16 +1,15 @@
 //! Alt+Tab: shows the open windows, the one used last first.
 
 use super::*;
-use crate::layer::WM_THUMBS;
-use crate::thumbs;
 use crate::views::Open;
-use std::sync::mpsc::Receiver;
+use std::sync::atomic::Ordering::Relaxed;
 
 pub struct Switching {
     pub windows: Vec<Open>,
     pub chosen: usize,
-    /// Pictures of the windows, on their way.
-    pub pictures: Option<Receiver<(isize, Image)>>,
+    /// Opened over a program run as administrator, where the keys only arrive once the switcher
+    /// itself is in front.
+    pub forward: bool,
 }
 
 impl Ui {
@@ -23,7 +22,7 @@ impl Ui {
                     self.open(Shows::Start);
                 }
             }
-            keys::FILES => _ = win::open(apps::FILES),
+            keys::FILES => _ = win::open_files(&[]),
             keys::PREVIEW => self.toggle_preview(),
             keys::PREVIEW_CLOSE => self.close_preview(),
             keys::SWITCH_DONE => self.switch(true),
@@ -47,10 +46,10 @@ impl Ui {
             // Without a window in front (on the desktop), the first one is already another one.
             let start =
                 if windows.first().is_some_and(|w| w.id == self.active.0 as isize) { 0 } else { windows.len().max(1) - 1 };
-            self.switching = Some(Switching { windows, chosen: start, pictures: None });
+            self.switching = Some(Switching { windows, chosen: start, forward: false });
             // A quick Alt+Tab only switches; nothing flashes up.
             unsafe {
-                SetTimer(Some(self.host), TIMER_SWITCH, 110, None);
+                SetTimer(Some(self.host), TIMER_SWITCH, 45, None);
             }
         }
         let columns = self.panel.as_ref().map_or(1, |p| {
@@ -79,29 +78,72 @@ impl Ui {
         if self.switching.as_ref().is_none_or(|s| s.windows.is_empty()) {
             return;
         }
+        // Pictures from before are shown right away and replaced by new ones as they come in.
         self.open(Shows::Switcher);
+        let ids = self.switching.iter().flat_map(|s| &s.windows).map(|w| w.id).collect();
+        self.ask_pictures(ids);
+    }
+
+    fn ask_pictures(&self, windows: Vec<isize>) {
         let k = self.screen.scale;
-        if let Some(s) = &mut self.switching {
-            let ids = s.windows.iter().map(|w| w.id).collect();
-            s.pictures = Some(thumbs::take(ids, (212.0 * k) as i32, (140.0 * k) as i32, poster(self.host, WM_THUMBS)));
+        self.thumbs.take(windows, (212.0 * k) as i32, (140.0 * k) as i32);
+    }
+
+    /// Keeps a picture of the window that is in front, so the switcher has it at once.
+    pub(super) fn take_picture(&mut self) {
+        unsafe {
+            let _ = KillTimer(Some(self.host), TIMER_PICTURE);
+        }
+        if !self.fullscreen && self.config.alt_tab && self.windows.iter().any(|w| w.hwnd == self.active) {
+            self.ask_pictures(vec![self.active.0 as isize]);
         }
     }
 
     pub(super) fn take_thumbs(&mut self) {
-        while let Some(Ok((id, image))) = self.switching.as_ref().and_then(|s| Some(s.pictures.as_ref()?.try_recv())) {
-            self.icons.borrow_mut().insert(format!("window:{id}"), self.painter.picture(&image));
+        while let Ok((id, image)) = self.thumbs.pictures.try_recv() {
+            // It may have been closed in the meantime.
+            if self.windows.iter().any(|w| w.hwnd.0 as isize == id) {
+                self.icons.borrow_mut().insert(format!("window:{id}"), self.painter.picture(&image));
+            }
         }
         self.update_if(Shows::Switcher);
     }
 
+    /// Alt+Tab over a program run as administrator. Windows keeps other keys from us there, so the
+    /// switcher comes to the front at once and gets them itself.
+    pub(super) fn switch_by_hotkey(&mut self, what: usize) {
+        if self.switching.is_some() {
+            return self.step_switcher(what);
+        }
+        self.step_switcher(what);
+        keys::SWITCHING.store(true, Relaxed);
+        if let Some(s) = &mut self.switching {
+            s.forward = true;
+        }
+        self.show_switcher();
+        unsafe {
+            SetTimer(Some(self.host), TIMER_ALT, 25, None);
+        }
+    }
+
+    /// Letting go of Alt can go unnoticed until the switcher is in front.
+    pub(super) fn watch_alt(&mut self) {
+        if self.switching.is_none() || !keys::is_down(VK_MENU) {
+            unsafe {
+                let _ = KillTimer(Some(self.host), TIMER_ALT);
+            }
+            self.switch(true);
+        }
+    }
+
     /// Ends the switcher and, if wanted, goes to the chosen window.
     fn switch(&mut self, go: bool) {
+        keys::SWITCHING.store(false, Relaxed);
         let Some(s) = self.switching.take() else { return };
         unsafe {
             let _ = KillTimer(Some(self.host), TIMER_SWITCH);
         }
-        self.close_panel(false);
-        self.icons.borrow_mut().retain(|name, _| !name.starts_with("window:"));
+        self.close_panel(!go);
         if let Some(open) = s.windows.get(s.chosen).filter(|_| go) {
             tasks::activate(HWND(open.id as _));
             self.refresh_windows_soon();

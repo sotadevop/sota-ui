@@ -22,6 +22,11 @@ const TEXT: usize = 256 * 1024;
 pub enum Body {
     Picture(Image),
     Text(Arc<Vec<String>>),
+    /// A song or video, with its cover or a still picture.
+    Media {
+        video: bool,
+        still: Option<Image>,
+    },
     /// Something without a picture of its own: its icon and a line of text.
     Icon(&'static str),
 }
@@ -31,6 +36,8 @@ pub struct Preview {
     pub name: String,
     /// Kind, size and date.
     pub details: String,
+    /// The program that opens this file.
+    pub opens_with: String,
     pub body: Body,
     /// The page that is shown and how many there are, for a PDF.
     pub page: u32,
@@ -100,8 +107,15 @@ impl Previews {
 fn load(path: &str, size: u32, page: u32) -> Preview {
     let file = Path::new(path);
     let name = file.file_name().map_or_else(|| path.to_string(), |n| n.to_string_lossy().into_owned());
-    let mut out =
-        Preview { path: path.into(), name, details: String::new(), body: Body::Icon("No preview for this file"), page, pages: 1 };
+    let mut out = Preview {
+        path: path.into(),
+        name,
+        details: String::new(),
+        opens_with: String::new(),
+        body: Body::Icon("No preview for this file"),
+        page,
+        pages: 1,
+    };
     let Ok(about) = fs::metadata(file) else {
         out.body = Body::Icon("This file cannot be opened");
         return out;
@@ -115,6 +129,7 @@ fn load(path: &str, size: u32, page: u32) -> Preview {
         return out;
     }
     out.details = format!("{}   {}   {changed}", apps::file_type(path), preview::size(about.len()));
+    out.opens_with = apps::opens_with(path);
     // Reading a file that is only in the cloud would download it.
     const RECALL_ON_DATA_ACCESS: u32 = 0x0040_0000;
     const OFFLINE: u32 = 0x1000;
@@ -127,6 +142,15 @@ fn load(path: &str, size: u32, page: u32) -> Preview {
         && let Ok((image, pages)) = pdf_page(path, size, page)
     {
         (out.body, out.pages) = (Body::Picture(image), pages);
+        return out;
+    }
+    const VIDEOS: [&str; 15] =
+        ["mp4", "m4v", "mov", "avi", "wmv", "mkv", "webm", "mpg", "mpeg", "3gp", "3g2", "ts", "m2ts", "mts", "asf"];
+    const SONGS: [&str; 11] = ["mp3", "wav", "flac", "m4a", "aac", "wma", "ogg", "opus", "oga", "mka", "aif"];
+    let video = VIDEOS.contains(&kind.as_str());
+    // ".ts" is also the ending of program code.
+    if (video && !(kind == "ts" && text(file, about.len()).is_some())) || SONGS.contains(&kind.as_str()) {
+        out.body = Body::Media { video, still: apps::thumbnail(path, if video { size as i32 } else { 512 }) };
         return out;
     }
     if !["pdf", "exe", "dll", "lnk", "zip", "iso"].contains(&kind.as_str())

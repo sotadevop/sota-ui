@@ -66,6 +66,7 @@ impl Ui {
             Shows::Calendar => Place::Above(self.anchor(Some(Part::Clock))),
             Shows::Group(i) | Shows::Picker(i) | Shows::Chooser(i) => Place::Above(self.anchor(Some(Part::Item(i)))),
             Shows::Menu(part) => Place::Above(self.anchor(part)),
+            Shows::Bar => Place::Above(self.anchor(Some(Part::Clock))),
         };
         if let Some(content) = self.content(shows, &state) {
             self.open_panel(shows, state, content, place);
@@ -125,9 +126,21 @@ impl Ui {
                 };
                 views::search(&s.text, keys, &s.found, s.chosen)
             }
-            Shows::Quick => {
-                let song = self.song.as_ref();
-                views::quick(&self.controls, &self.status, crate::control::is_dark(), song, self.tray.len())
+            Shows::Quick => views::quick(&views::QuickView {
+                controls: &self.controls,
+                status: &self.status,
+                dark: crate::control::is_dark(),
+                microphone: status::microphone_on(),
+                awake: self.awake,
+                song: self.song.as_ref(),
+                tray: self.tray.len(),
+                chosen: &self.config.quick,
+                editing: s.arranging,
+                held: self.panel.as_ref().and_then(|p| Some(p.held?.0)),
+            }),
+            Shows::Bar => {
+                let c = &self.config;
+                views::bar_settings(c.layout, &c.shown, c.now_playing, self.status.battery.is_some())
             }
             Shows::Calendar => {
                 let today = status::today();
@@ -142,10 +155,13 @@ impl Ui {
                     date: words.date,
                     names: words.names,
                     notices: &self.notice_list,
+                    all: s.show_all,
+                    scrolled: s.first,
+                    room: self.screen.height() as f32 / self.screen.scale,
                     timer: self.time_left(),
                 })
             }
-            Shows::Preview => self.peek_content(s.first)?,
+            Shows::Preview => self.peek_content(s)?,
             Shows::Switcher => {
                 let s = self.switching.as_ref()?;
                 views::switcher(&s.windows, s.chosen, self.screen.width() as f32 / self.screen.scale)
@@ -160,7 +176,7 @@ impl Ui {
         }
         let score = |a: &App| find::score(&a.name.to_lowercase(), &typed);
         let mut found: Vec<(u32, &App)> = self.apps.iter().filter_map(|a| Some((score(a)?, a))).collect();
-        found.sort_by(|a, b| b.0.cmp(&a.0));
+        found.sort_by_key(|f| std::cmp::Reverse(f.0));
         found.into_iter().map(|f| f.1.clone()).collect()
     }
 
@@ -249,7 +265,8 @@ impl Ui {
         let room = match shows {
             Shows::Search => views::SEARCH_ROOM,
             Shows::Quick | Shows::Calendar | Shows::Picker(_) => {
-                (content.width, (content.height + 320.0).min((y - screen.top + height) as f32 / scale))
+                let more = if shows == Shows::Quick { 480.0 } else { 320.0 };
+                (content.width, (content.height + more).min((y - screen.top + height) as f32 / scale))
             }
             _ => (content.width, content.height),
         };
@@ -257,12 +274,19 @@ impl Ui {
         let top = if place == Place::Middle { y } else { y + height - room_height };
         // Glass shows what is behind it: a blurred picture of the screen at this moment. Windows
         // needs one more frame until a panel or name that was just closed is really gone.
-        let _ = unsafe { DwmFlush() };
-        let behind = Surface::screenshot(x, top, room_width, room_height)
-            .and_then(|i| self.painter.picture(&glass::frost(&i, 34.0 * scale, 1.7)));
+        // The switcher and the preview have to be there at once, so they use the blurred wallpaper.
+        let at_once = matches!(shows, Shows::Switcher | Shows::Preview);
+        let behind = if at_once {
+            None
+        } else {
+            let _ = unsafe { DwmFlush() };
+            let picture = Surface::screenshot(x, top, room_width, room_height);
+            picture.and_then(|i| self.painter.picture(&glass::frost(&i, 34.0 * scale, 1.7)))
+        };
         // The switcher is worked with the keys held down, and the preview with the arrow keys in
         // the list of files, so both leave the keyboard where it is.
-        let kind = if matches!(shows, Shows::Switcher | Shows::Preview) { Kind::Bar } else { Kind::Panel };
+        let forward = self.switching.as_ref().is_some_and(|s| s.forward);
+        let kind = if at_once && !(shows == Shows::Switcher && forward) { Kind::Bar } else { Kind::Panel };
         let (Ok(layer), Ok(shadow)) = (Layer::new(kind), Shadow::new()) else { return };
         let hwnd = layer.hwnd;
         let opened = Instant::now();
@@ -277,7 +301,15 @@ impl Ui {
             room,
             over: None,
             slide: None,
-            opened: if again { opened.checked_sub(Duration::from_millis(250)).unwrap_or(opened) } else { opened },
+            held: None,
+            grabbed: None,
+            moved: (0, 0),
+            opened: if again || shows == Shows::Switcher {
+                opened.checked_sub(Duration::from_millis(250)).unwrap_or(opened)
+            } else {
+                opened
+            },
+            made: opened,
             settled: false,
             before,
             x,
@@ -306,6 +338,19 @@ impl Ui {
             return;
         }
         let Some(content) = self.content(p.shows, &p.state) else { return self.close_panel(true) };
+        // The preview changes its size with every file, and stays in the middle.
+        if matches!(p.shows, Shows::Preview | Shows::Switcher) {
+            let (scale, screen) = (self.screen.scale, self.screen.full);
+            if let Some(p) = &mut self.panel {
+                let (w, h) = ((content.width * scale).ceil() as i32, (content.height * scale).ceil() as i32);
+                p.x = (screen.left + screen.right - w) / 2 + p.moved.0;
+                p.y = (screen.top + screen.bottom - h) / 2 + p.moved.1;
+                p.over = p.over.filter(|i| content.parts.get(*i).is_some_and(|part| part.action.is_some()));
+                p.content = content;
+                p.settled = false;
+            }
+            return;
+        }
         if content.width != p.content.width || content.height > p.room.1 + 0.5 {
             let (shows, state) = (p.shows, p.state.clone());
             return self.open_with_content(shows, state, content);
@@ -435,8 +480,33 @@ impl Ui {
                     c.set(crate::control::Set::Brightness(value.max(0.02)));
                 }
             }
+            Slider::Time => {
+                self.peek.go_to(value as f64);
+                return self.media_moved();
+            }
         }
         self.update_panel();
+    }
+
+    /// Changes the place of the quick setting that is held with the one under the mouse.
+    fn drag_quick(&mut self, x: f32, y: f32) {
+        let Some(p) = &mut self.panel else { return };
+        let Some((held, last)) = &mut p.held else { return };
+        let below = p.content.parts.iter().find_map(|p| match p.action {
+            Some(Action::GrabQuick(q)) if p.rect.contains(x, y) => Some(q),
+            _ => None,
+        });
+        match below {
+            // After a change the other one can be under the mouse again. It has to leave first.
+            Some(q) if q != *held && Some(q) != *last => {
+                *last = Some(q);
+                let held = *held;
+                self.config.move_quick(held, q);
+                self.update_panel();
+            }
+            Some(q) if q == *held => *last = None,
+            _ => {}
+        }
     }
 
     pub(super) fn handle_panel(&mut self, m: Message) {
@@ -447,10 +517,18 @@ impl Ui {
         match m.id {
             // Another window is in front now. Right after opening, that is only the keyboard moving
             // around, and `watch_clicks` closes the panel when the user clicks somewhere else.
-            WM_ACTIVATE if m.w & 0xffff == 0 && p.opened.elapsed() > Duration::from_millis(400) => {
+            WM_ACTIVATE if m.w & 0xffff == 0 && p.made.elapsed() > Duration::from_millis(400) => {
                 self.close_panel(false);
             }
             WM_MOUSEMOVE if p.slide.is_some() => self.drag_slider(x),
+            WM_MOUSEMOVE if p.held.is_some() => self.drag_quick(x, y),
+            WM_MOUSEMOVE if p.grabbed.is_some() => {
+                let (gx, gy) = p.grabbed.unwrap_or_default();
+                let by = (px - gx, py - gy);
+                p.moved = (p.moved.0 + by.0, p.moved.1 + by.1);
+                (p.x, p.y) = (p.x + by.0, p.y + by.1);
+                p.settled = false;
+            }
             WM_MOUSEMOVE => {
                 let over = p.content.hit(x, y);
                 if over != p.over {
@@ -483,23 +561,33 @@ impl Ui {
                 }
             }
             WM_LBUTTONDOWN => {
-                if let Some(i) = p.content.hit(x, y)
-                    && let Some(Action::Slide(slider)) = p.content.parts[i].action
-                {
-                    p.slide = Some(slider);
-                    unsafe {
-                        SetCapture(p.layer.hwnd);
-                    }
-                    self.drag_slider(x);
+                let action = p.content.hit(x, y).and_then(|i| p.content.parts[i].action.clone());
+                match action {
+                    Some(Action::Slide(slider)) => p.slide = Some(slider),
+                    Some(Action::GrabQuick(quick)) => p.held = Some((quick, None)),
+                    None if p.shows == Shows::Preview && !p.state.show_all => p.grabbed = Some((px, py)),
+                    _ => return,
+                }
+                unsafe {
+                    SetCapture(p.layer.hwnd);
+                }
+                match p.slide {
+                    Some(_) => self.drag_slider(x),
+                    None => self.update_panel(),
                 }
             }
-            WM_LBUTTONUP if p.slide.is_some() => {
-                p.slide = None;
+            WM_LBUTTONUP if p.slide.is_some() || p.held.is_some() || p.grabbed.is_some() => {
+                (p.slide, p.grabbed) = (None, None);
+                let moved = p.held.take().is_some();
                 unsafe {
                     let _ = ReleaseCapture();
                 }
+                if moved {
+                    self.save();
+                    self.update_panel();
+                }
             }
-            WM_CAPTURECHANGED => p.slide = None,
+            WM_CAPTURECHANGED => (p.slide, p.held, p.grabbed) = (None, None, None),
             WM_LBUTTONUP => {
                 let action = p.content.hit(x, y).and_then(|i| p.content.parts[i].action.clone());
                 if action != Some(Action::Rename) {
@@ -521,6 +609,11 @@ impl Ui {
                         views::last_row(self.apps_like(&text).len(), views::ALL_ROWS)
                     }
                     Shows::Preview => return self.scroll_preview(up),
+                    Shows::Calendar if p.state.show_all => {
+                        let room = self.screen.height() as f32 / scale;
+                        let count = self.notice_list.len();
+                        count - views::notices_shown(count, room)
+                    }
                     Shows::Picker(_) if p.state.tab == IconTab::Symbol => panel::glyph_rows(&p.state.text),
                     _ => return,
                 };

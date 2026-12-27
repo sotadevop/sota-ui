@@ -19,8 +19,9 @@ use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::*;
 
-const APPS_FOLDER: &str = "shell:AppsFolder\\";
-/// Our own file explorer, as it is saved in the settings, and its id in Windows.
+pub const APPS_FOLDER: &str = "shell:AppsFolder\\";
+/// The file explorer, as it is saved in the settings, and the id of our windows. On the bar it is
+/// the same app as Windows' own one.
 pub const FILES: &str = "sotaui:files";
 pub const FILES_ID: &str = "sotaUI.Files";
 const EXPLORER_ID: &str = "Microsoft.Windows.Explorer";
@@ -30,15 +31,26 @@ pub fn explorer_exe() -> String {
 }
 
 pub fn files_app() -> App {
-    App { name: "Files".into(), target: FILES.into() }
+    App { name: "File Explorer".into(), target: FILES.into() }
+}
+
+/// Whether this opens the file explorer, whichever way it was pinned.
+pub fn is_explorer(target: &str) -> bool {
+    let lower = target.to_lowercase();
+    // Only shortcuts have to be opened to find out.
+    let may_be = lower == FILES || lower.ends_with("explorer.exe") || lower.ends_with(".lnk") || lower.starts_with("shell:");
+    may_be && identity_of(target).matches(&Identity::new(None, Some(&explorer_exe())))
 }
 
 /// Works out which app a pinned icon stands for.
 pub fn identity_of(target: &str) -> Identity {
     if target == FILES {
-        return Identity::new(Some(FILES_ID), None);
+        return Identity::new(None, Some(&explorer_exe()));
     }
     if let Some(id) = strip_prefix_ignore_case(target, APPS_FOLDER) {
+        if id.eq_ignore_ascii_case(EXPLORER_ID) {
+            return Identity::new(None, Some(&explorer_exe()));
+        }
         // Programs without an id of their own are in that list by the path of their shortcut.
         let exe = if is_packaged(id) { None } else { program_behind(target) };
         return Identity::new(Some(id), exe.as_deref());
@@ -118,7 +130,7 @@ pub fn app_of(hwnd: HWND) -> Option<(Identity, App)> {
     // sotaUI's other windows are never on the bar, so this has to be the file explorer.
     let own = std::env::current_exe().ok().and_then(|e| e.to_str().map(str::to_string));
     if exe.is_some() && exe.as_ref().map(|e| e.to_lowercase()) == own.map(|o| o.to_lowercase()) {
-        return Some((Identity::new(Some(FILES_ID), None), files_app()));
+        return Some((Identity::new(None, Some(&explorer_exe())), files_app()));
     }
     let target = match (&id, &exe) {
         (Some(id), _) if is_packaged(id) => format!("{APPS_FOLDER}{id}"),
@@ -192,7 +204,8 @@ pub fn load_icon(target: &str, size: i32, is_picture: bool) -> Option<Image> {
         return load_picture(Path::new(target), size as u32).map(|i| centered(&i));
     }
     if target == FILES {
-        return embedded(include_bytes!("../res/files.png"), size as u32);
+        // The icon everybody knows. The one of our own is for when it cannot be read.
+        return load_icon(&explorer_exe(), size, false).or_else(|| embedded(include_bytes!("../res/files.png"), size as u32));
     }
     // Development only: other icons, for a preview on a computer that has none of the apps.
     #[cfg(debug_assertions)]
@@ -240,6 +253,25 @@ pub fn thumbnail(path: &str, size: i32) -> Option<Image> {
     Some(image)
 }
 
+/// The name of the program that opens this kind of file. Empty when there is none.
+pub fn opens_with(path: &str) -> String {
+    let Some(kind) = Path::new(path).extension() else { return String::new() };
+    let kind = win::wide(&format!(".{}", kind.to_string_lossy()));
+    let mut out = [0u16; 128];
+    let mut length = out.len() as u32;
+    let found = unsafe {
+        AssocQueryStringW(
+            ASSOCF_NOTRUNCATE | ASSOCF_INIT_IGNOREUNKNOWN,
+            ASSOCSTR_FRIENDLYAPPNAME,
+            PCWSTR(kind.as_ptr()),
+            None,
+            Some(PWSTR(out.as_mut_ptr())),
+            &mut length,
+        )
+    };
+    if found.is_ok() { win::text(&out) } else { String::new() }
+}
+
 /// "PNG File", "Text Document", in the user's language.
 pub fn file_type(path: &str) -> String {
     let path = win::wide(path);
@@ -278,11 +310,11 @@ pub fn icon_image(from: HICON) -> Option<Image> {
         let mut image = read_bitmap(parts.hbmColor);
         // Old icons keep their see-through places in a second picture.
         if let Some(image) = &mut image
-            && image.pixels.chunks_exact(4).all(|p| p[3] == 0)
+            && image.pixels.as_chunks::<4>().0.iter().all(|p| p[3] == 0)
             && let Some(mask) = read_bitmap(parts.hbmMask)
             && mask.pixels.len() >= image.pixels.len()
         {
-            for (p, m) in image.pixels.chunks_exact_mut(4).zip(mask.pixels.chunks_exact(4)) {
+            for (p, m) in image.pixels.as_chunks_mut::<4>().0.iter_mut().zip(mask.pixels.as_chunks::<4>().0) {
                 p[3] = if m[0] == 0 { 255 } else { 0 };
             }
         }

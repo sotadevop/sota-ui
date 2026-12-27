@@ -31,6 +31,7 @@ pub enum Do {
     View,
     /// Lets the user type a path.
     Address,
+    Search,
     Crumb(usize),
     Place(usize),
     Tab(usize),
@@ -52,6 +53,8 @@ pub enum Look {
     Tab(App, String, bool),
     Small(&'static str),
     SearchSign,
+    /// The words in an empty text field.
+    Hint(&'static str),
     Foot(String),
 }
 
@@ -82,6 +85,8 @@ pub struct Scene<'a> {
     pub open: Option<usize>,
     pub foot: &'a str,
     pub typing_address: bool,
+    /// Whether to say what the search field is for.
+    pub search_hint: bool,
 }
 
 const CRUMB_FONT: Font = font(14.0, 400, Align::Center);
@@ -159,7 +164,10 @@ pub fn arrange(s: &Scene, painter: &Painter) -> Vec<Part> {
     add(field, Look::Field, Some(Do::Address));
     let field = search(s.width);
     add(Rect::new(field.x + 10.0, field.center_y() - 9.0, 18.0, 18.0), Look::SearchSign, None);
-    add(field, Look::Field, None);
+    if s.search_hint {
+        add(Rect::new(field.x + 36.0, field.y, field.w - 44.0, field.h), Look::Hint("Search this folder"), None);
+    }
+    add(field, Look::Field, Some(Do::Search));
 
     let mut y = TITLE + TOOLS + 2.0;
     for (i, place) in s.places.iter().enumerate() {
@@ -183,9 +191,15 @@ pub fn paint(
     parts: &[Part],
     over: Option<usize>,
     front: bool,
+    back: u32,
     icon: &dyn Fn(&Canvas, &App, Rect),
 ) {
-    c.fill_gradient(Rect::new(0.0, 0.0, width, height), 0.0, rgb(0x232b3c, 1.0), rgb(0x151a25, 1.0));
+    // A little lighter at the top. From the list downwards everything has the colour of the list,
+    // so the window looks like one piece.
+    let lighter = [16, 8, 0].map(|at| ((back >> at & 0xff) * 13 / 10 + 5).min(255) << at).iter().sum();
+    let bars = TITLE + TOOLS;
+    c.fill(Rect::new(0.0, bars - 1.0, width, height - bars + 1.0), 0.0, rgb(back, 1.0));
+    c.fill_gradient(Rect::new(0.0, 0.0, width, bars), 0.0, rgb(lighter, 1.0), rgb(back, 1.0));
     // In the order they are clicked, the first one is on top; so they are drawn the other way.
     for (i, p) in parts.iter().enumerate().rev() {
         let r = p.rect;
@@ -208,7 +222,6 @@ pub fn paint(
             Look::Field => {
                 // The same colour as the text fields inside, which Windows draws.
                 c.fill(r, 10.0, rgb(0x303848, 1.0));
-                c.outline(r, 10.0, white(0.07), 1.0);
             }
             Look::Crumb(text, last) => {
                 if hot {
@@ -247,6 +260,7 @@ pub fn paint(
                 let place = Rect::new(r.center_x() - 7.5, r.center_y() - 7.5, 15.0, 15.0);
                 c.symbol(symbol, place, 24.0, TEXT_SOFT, 2.2);
             }
+            Look::Hint(text) => c.text(text, r, font(14.0, 400, Align::Left), rgb(0xcdd5e3, 0.75)),
             Look::SearchSign => c.symbol(symbols::SEARCH, r, 24.0, TEXT_SOFT, 2.0),
             Look::Foot(text) => c.text(text, r, font(12.0, 400, Align::Left), TEXT_SOFT),
         }

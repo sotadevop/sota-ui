@@ -245,7 +245,7 @@ impl Files {
                 best.push((score, i));
             }
         }
-        best.sort_by(|a, b| b.0.cmp(&a.0));
+        best.sort_by_key(|b| std::cmp::Reverse(b.0));
         let found = |&(score, i): &(u32, usize)| {
             let (name, place, is_folder) = &self.names[i];
             let folder = &self.folders[*place as usize];
@@ -267,7 +267,7 @@ fn recent() -> Vec<Found> {
         .filter(|e| e.path().extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk")))
         .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
         .collect();
-    links.sort_by(|a, b| b.0.cmp(&a.0));
+    links.sort_by_key(|l| std::cmp::Reverse(l.0));
     let mut out = Vec::new();
     for (_, link) in links.into_iter().take(20) {
         let Some(path) = link.to_str().and_then(apps::shortcut_target) else { continue };
@@ -300,7 +300,9 @@ fn all_apps() -> Vec<App> {
         let name = a.name.to_lowercase();
         !name.is_empty() && !name.contains("uninstall") && !name.contains("deinstall") && !a.target.contains("http")
     });
-    out.push(apps::files_app());
+    if !out.iter().any(|a| a.target.to_lowercase().ends_with("microsoft.windows.explorer")) {
+        out.push(apps::files_app());
+    }
     out.sort_by_cached_key(|a| a.name.to_lowercase());
     out.dedup_by(|a, b| a.name == b.name && a.target.eq_ignore_ascii_case(&b.target));
     out

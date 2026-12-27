@@ -34,7 +34,7 @@ pub fn lines(data: &[u8], whole: bool) -> Option<Vec<String>> {
 }
 
 fn utf16(data: &[u8], read: fn([u8; 2]) -> u16) -> String {
-    let units: Vec<u16> = data.chunks_exact(2).map(|c| read([c[0], c[1]])).collect();
+    let units: Vec<u16> = data.as_chunks().0.iter().map(|c| read(*c)).collect();
     String::from_utf16_lossy(&units)
 }
 

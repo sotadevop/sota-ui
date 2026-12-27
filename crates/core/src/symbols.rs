@@ -75,11 +75,25 @@ pub const FOLDER: &str =
     "M3 7a1.5 1.5 0 0 1 1.5-1.5H9l2 2.5h8.5A1.5 1.5 0 0 1 21 9.5v8a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z";
 pub const UP: &str = "M12 20V5M5.5 11.5L12 5l6.5 6.5";
 
+pub const CONTROLS: &str =
+    "M8.5 5h7a3 3 0 0 1 0 6h-7a3 3 0 0 1 0-6zM8.5 13h7a3 3 0 0 1 0 6h-7a3 3 0 0 1 0-6zM15.5 8h.01M8.5 16h.01";
+pub const PENCIL: &str = "M4 20l1-4.5L16 4.5l3.5 3.5L8.5 19zM13.5 7l3.5 3.5";
+pub const CUP: &str = "M5 9h11v6a4 4 0 0 1-4 4H9a4 4 0 0 1-4-4zM16 10.5h1.5a2.3 2.3 0 0 1 0 5H16M8 3v3M12.5 3v3";
+pub const SHOT: &str =
+    "M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3M9 9h6v6H9z";
+pub const SCREENS: &str = "M3 5h13v9H3zM8 18h13V9M7 18h5";
+pub const HOTSPOT: &str = "M12 13h.01M8.5 16.5a5 5 0 1 1 7 0M6 19a8.5 8.5 0 1 1 12 0M12 13v7";
+pub const SHIELD: &str = "M12 3l7.5 3v5.5c0 4.5-3 7.8-7.5 9.5c-4.5-1.7-7.5-5-7.5-9.5V6zM8.8 12l2.3 2.3l4.2-4.6";
+pub const LEAF: &str = "M5 19C4 10 9 5 20 4.500C20.500 14 15 19.500 8 17.500M4.500 20.500C7 15 10 12 14.500 10";
+pub const GAUGE: &str = "M4 17.500a8.500 8.500 0 1 1 16 0M12 15l4-5.500M7 17.500h10";
+pub const EXPAND: &str = "M14 4h6v6M20 4l-7 7M10 20H4v-6M4 20l7-7";
+pub const SHRINK: &str = "M20 10h-6V4M14 10l6.5-6.5M4 14h6v6M10 14l-6.5 6.5";
+
 /// Used by the test that checks that every path can be read.
-pub const ALL_UI: [&str; 33] = [
+pub const ALL_UI: [&str; 44] = [
     WIFI, CABLE, OFFLINE, SPEAKER, SOUND_LOW, SOUND_HIGH, SOUND_OFF, BATTERY, BOLT, SEARCH, CHECK, PLAY, PAUSE, EQUALIZER, POWER,
     BLUETOOTH, MOON, SUN, CONTRAST, LEFT, RIGHT, PLUS, CROSS, LOCK, TIMER, MICROPHONE, CAMERA, SUM, BELL, NEXT, PREVIOUS, FOLDER,
-    UP,
+    UP, CONTROLS, PENCIL, CUP, SHOT, SCREENS, HOTSPOT, SHIELD, LEAF, GAUGE, EXPAND, SHRINK,
 ];
 
 pub fn group_symbol(name: &str) -> &'static str {

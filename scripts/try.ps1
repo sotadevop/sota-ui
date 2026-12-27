@@ -14,6 +14,32 @@ public static class Win {
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
   [StructLayout(LayoutKind.Sequential)] public struct Bar { public int size; public IntPtr hwnd; public uint msg, edge; public int l, t, r, b; public IntPtr p; }
   [DllImport("shell32.dll")] public static extern IntPtr SHAppBarMessage(uint m, ref Bar b);
+  public delegate bool Each(IntPtr h, IntPtr l);
+  [StructLayout(LayoutKind.Sequential)] public struct Area { public int l, t, r, b; }
+  [DllImport("user32.dll")] static extern bool EnumWindows(Each e, IntPtr l);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, System.Text.StringBuilder s, int n);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, System.Text.StringBuilder s, int n);
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out Area a);
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h, int x, int y, int w, int t, bool r);
+  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32.dll")] static extern void mouse_event(uint f, int x, int y, int d, IntPtr i);
+  [DllImport("user32.dll")] public static extern void keybd_event(byte k, byte s, uint f, IntPtr i);
+  // Visible windows of this kind that are larger than a line, the one in front first.
+  public static IntPtr[] Windows(string kind) {
+    var all = new System.Collections.Generic.List<IntPtr>();
+    EnumWindows((h, l) => { var s = new System.Text.StringBuilder(200); GetClassName(h, s, 200); Area a; GetWindowRect(h, out a);
+      if (s.ToString() == kind && IsWindowVisible(h) && a.b - a.t > 20) all.Add(h); return true; }, IntPtr.Zero);
+    return all.ToArray();
+  }
+  public static string Title(IntPtr h) { var s = new System.Text.StringBuilder(200); GetWindowText(h, s, 200); return s.ToString(); }
+  public static void Click(int x, int y, bool right) {
+    SetCursorPos(x, y); System.Threading.Thread.Sleep(150); mouse_event(right ? 8u : 2u, 0, 0, 0, IntPtr.Zero);
+    System.Threading.Thread.Sleep(40); mouse_event(right ? 16u : 4u, 0, 0, 0, IntPtr.Zero); }
+  public static void Down(byte k) { keybd_event(k, 0, 0, IntPtr.Zero); }
+  public static void Up(byte k) { keybd_event(k, 0, 2, IntPtr.Zero); }
+  public static void Press(byte k) { Down(k); System.Threading.Thread.Sleep(40); Up(k); }
   public static long State() { var b = new Bar(); b.size = Marshal.SizeOf(b); return (long)SHAppBarMessage(4, ref b); }
 }
 '@
@@ -62,3 +88,81 @@ Expect 'sotaUI has closed' $p.HasExited $true
 Expect 'taskbar after closing sotaUI' (Taskbar) $true
 Expect 'taskbar state after closing sotaUI' ([Win]::State()) $state
 Expect 'copies of sotaUI still running' @(Get-Process sotaui -ErrorAction SilentlyContinue).Count 0
+
+# ---------------------------------------------------------------- how it looks and reacts
+# Nothing below stops the script: every step only leaves a picture or a line of text behind.
+$ErrorActionPreference = 'Continue'
+$demo = Join-Path $env:PUBLIC 'Demo'
+New-Item -ItemType Directory -Force "$demo\Folder" | Out-Null
+Copy-Item (Join-Path (Split-Path $Exe) '*.mp?') $demo
+1..60 | ForEach-Object { "Line $_ of a text" } | Set-Content "$demo\Notes.txt"
+Copy-Item (Join-Path $Out '1-before.png') "$demo\Picture.png" -ErrorAction SilentlyContinue
+function Count($kind) { [Win]::Windows($kind).Count }
+function Front($kind) { $w = [Win]::Windows($kind) | Select-Object -First 1; if ($w) { [Win]::SetForegroundWindow($w) | Out-Null }; $w }
+# How long after a key press a new window of sotaUI is there.
+function Wait-New($before) {
+  $watch = [Diagnostics.Stopwatch]::StartNew()
+  while ((Count 'sotaUI') -le $before -and $watch.ElapsedMilliseconds -lt 2000) { }
+  $watch.ElapsedMilliseconds
+}
+
+Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process -Force
+$p = Start-Ui
+Start-Process $Exe "--files $demo"; Start-Sleep 5
+$files = Front 'sotaUI files'
+if ($files) { [Win]::MoveWindow($files, 10, 10, 960, 620, $true) | Out-Null }
+Start-Sleep 2; Picture '4-explorer'
+[Win]::Press(0x24); Start-Sleep 1; [Win]::Press(0x28); Start-Sleep 1; Picture '5-selected'
+[Win]::Press(0x5D); Start-Sleep 2; Picture '6-menu'; [Win]::Press(0x1B); Start-Sleep 1
+# The files are Folder, Notes, Picture, Song, Video.
+[Win]::Press(0x23); Start-Sleep 2; [Win]::Press(0x20); Start-Sleep 4; Picture '7-video'; Start-Sleep 2; Picture '7-video-later'
+[Win]::Press(0x26); Start-Sleep 3; Picture '8-song'
+[Win]::Press(0x26); Start-Sleep 2; Picture '8-picture'; [Win]::Press(0x26); Start-Sleep 2; Picture '8-text'
+[Win]::Press(0x20); Start-Sleep 1
+
+# Folders that other programs open.
+Start-Process explorer.exe $env:SystemRoot; Start-Sleep 6; Picture '9-taken-over'
+Write-Host "Windows' explorer windows: $(Count 'CabinetWClass') (0 is right), ours: $(Count 'sotaUI files') (2 is right)"
+Start-Process explorer.exe "/select,`"$demo\Song.mp3`""; Start-Sleep 6; Picture '10-show-in-folder'
+Write-Host "Windows' explorer windows: $(Count 'CabinetWClass') (0 is right), ours: $(Count 'sotaUI files') (3 is right)"
+Start-Process control.exe; Start-Sleep 6; Picture '11-control-panel'
+Write-Host "Windows' explorer windows: $(Count 'CabinetWClass') (1 is right)"
+
+# The window switcher.
+foreach ($i in 1..3) {
+  $before = Count 'sotaUI'; [Win]::Down(0x12); [Win]::Press(9)
+  Write-Host "Alt+Tab: there after $(Wait-New $before) ms"
+  Start-Sleep -Milliseconds 500; if ($i -eq 3) { Picture '12-switcher' }
+  [Win]::Up(0x12); Start-Sleep 1; Write-Host "in front now: $([Win]::Title([Win]::GetForegroundWindow()))"
+}
+
+# The bar and its panels.
+$screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+[Win]::SetCursorPos($screen.Width / 2, $screen.Height - 1) | Out-Null; Start-Sleep 1; Picture '13-bar'
+$area = New-Object Win+Area
+foreach ($w in [Win]::Windows('sotaUI')) { [Win]::GetWindowRect($w, [ref]$area) | Out-Null; Write-Host "window $($area.l) $($area.t) $($area.r) $($area.b)" }
+$bar = [Win]::Windows('sotaUI') | ForEach-Object { [Win]::GetWindowRect($_, [ref]$area) | Out-Null; $area } | Where-Object { $_.b -le $screen.Height -and $_.b -gt $screen.Height - 60 } | Select-Object -First 1
+if ($bar) {
+  $y = [int](($bar.t + $bar.b) / 2)
+  [Win]::Click($bar.r - 50, $y, $false); Start-Sleep 2; Picture '14-calendar'
+  [Win]::Click($bar.r - 125, $y, $false); Start-Sleep 2; Picture '15-quick'
+  [Win]::Press(0x1B); Start-Sleep 1
+}
+Write-Host "still running: $(-not $p.HasExited)"
+Start-Process $Exe '--quit' -Wait; Start-Sleep 2
+
+# Over a program run as administrator. Everything here runs with full rights, so sotaUI is started
+# with the rights of a normal user instead.
+Start-Process runas.exe "/trustlevel:0x20000 `"$Exe`""; Start-Sleep 7
+Write-Host "sotaUI with normal rights: $(@(Get-Process sotaui -ErrorAction SilentlyContinue).Count) copies"
+Start-Process mmc.exe eventvwr.msc; Start-Sleep 8
+$mmc = Front 'MMCMainFrame'; Start-Sleep 1
+Write-Host "in front: $([Win]::Title([Win]::GetForegroundWindow()))"
+$before = Count 'sotaUI'; [Win]::Down(0x12); [Win]::Press(9)
+Write-Host "Alt+Tab over an administrator's program: there after $(Wait-New $before) ms (2000 means never)"
+Start-Sleep -Milliseconds 400; Picture '16-over-admin'
+[Win]::Press(9); Start-Sleep -Milliseconds 300; [Win]::Up(0x12); Start-Sleep 1
+Write-Host "in front now: $([Win]::Title([Win]::GetForegroundWindow()))"
+Picture '17-after'
+Get-Process sotaui -ErrorAction SilentlyContinue | Stop-Process -Force
+exit 0

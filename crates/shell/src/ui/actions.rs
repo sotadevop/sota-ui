@@ -1,7 +1,7 @@
 //! What happens after a click in a panel, and the live items.
 
 use super::*;
-use crate::panel::{Power, Switch};
+use crate::panel::{OnBar, Power, Switch};
 use sotaui_core::{glyphs, symbols};
 use windows::Win32::Media::Audio::{PlaySoundW, SND_ALIAS, SND_ASYNC};
 
@@ -108,14 +108,83 @@ impl Ui {
                 }
             }
             Action::Layout(kind) => {
-                self.close_panel(true);
                 self.config.layout = kind;
                 self.save();
+                self.update_panel();
             }
-            Action::NowPlaying => {
-                self.close_panel(true);
-                self.config.now_playing = !self.config.now_playing;
+            Action::BarSettings => self.open(Shows::Bar),
+            Action::Show(what) => {
+                let c = &mut self.config;
+                let value = match what {
+                    OnBar::Network => &mut c.shown.network,
+                    OnBar::Sound => &mut c.shown.sound,
+                    OnBar::Battery => &mut c.shown.battery,
+                    OnBar::BatteryPercent => &mut c.shown.battery_percent,
+                    OnBar::Controls => &mut c.shown.controls,
+                    OnBar::Time => &mut c.shown.time,
+                    OnBar::Seconds => &mut c.shown.seconds,
+                    OnBar::Date => &mut c.shown.date,
+                    OnBar::News => &mut c.shown.news,
+                    OnBar::Microphone => &mut c.shown.microphone,
+                    OnBar::Camera => &mut c.shown.camera,
+                    OnBar::Song => &mut c.now_playing,
+                };
+                *value = !*value;
                 self.save();
+                self.refresh_status();
+                if what == OnBar::Seconds {
+                    unsafe {
+                        SetTimer(Some(self.host), TIMER_CLOCK, status::until_next_tick(self.config.shown.seconds), None);
+                    }
+                }
+                self.update_panel();
+            }
+            Action::EditQuick(on) => {
+                if let Some(p) = &mut self.panel {
+                    p.state.arranging = on;
+                }
+                self.update_panel();
+            }
+            Action::GrabQuick(_) => {} // follows the mouse, see `drag_quick`
+            Action::AddQuick(quick) => {
+                self.config.quick.push(quick);
+                self.save();
+                self.update_panel();
+            }
+            Action::RemoveQuick(quick) => {
+                self.config.quick.retain(|q| *q != quick);
+                self.save();
+                self.update_panel();
+            }
+            Action::UsualQuick => {
+                self.config.quick = Quick::usual();
+                self.save();
+                self.update_panel();
+            }
+            Action::AllNotices(all) => {
+                if let Some(p) = &mut self.panel {
+                    (p.state.show_all, p.state.first) = (all, 0);
+                }
+                self.update_panel();
+            }
+            Action::OpenNotice(id, target) => {
+                self.close_panel(false);
+                if !target.is_empty() && win::open(&target) {
+                    self.notice_list.retain(|n| n.id != id);
+                    self.notices.ask(notices::Ask::Dismiss(id));
+                }
+            }
+            Action::Large(large) => {
+                if let Some(p) = &mut self.panel {
+                    p.state.show_all = large;
+                    p.moved = (0, 0);
+                }
+                self.update_panel();
+            }
+            Action::PlayFile => self.peek.play_or_pause(),
+            Action::MuteFile => {
+                self.peek.toggle_quiet();
+                self.media_moved();
             }
             Action::WindowsTaskbar => {
                 self.close_panel(true);
@@ -258,6 +327,7 @@ impl Ui {
                     on("Alt + Tab shows this window switcher", c.alt_tab, Setting::AltTab),
                     on("Windows key + E opens this file explorer", c.windows_e, Setting::WindowsE),
                     on("Space previews files", c.preview, Setting::Preview),
+                    on("Folders open in this file explorer", c.replace_explorer, Setting::ReplaceExplorer),
                 ];
                 self.open_menu(None, entries, Place::Above(self.anchor(None)));
             }
@@ -270,6 +340,7 @@ impl Ui {
                     Setting::AltTab => &mut c.alt_tab,
                     Setting::WindowsE => &mut c.windows_e,
                     Setting::Preview => &mut c.preview,
+                    Setting::ReplaceExplorer => &mut c.replace_explorer,
                 };
                 *value = !*value;
                 self.save();
@@ -332,6 +403,15 @@ impl Ui {
                 self.refresh_status();
                 None
             }
+            Switch::Microphone => {
+                status::set_microphone(!status::microphone_on().unwrap_or(false));
+                None
+            }
+            Switch::KeepAwake => {
+                self.awake = !self.awake;
+                win::keep_awake(self.awake);
+                None
+            }
         };
         if let (Some(order), Some(control)) = (order, &self.control) {
             control.set(order);
@@ -348,6 +428,7 @@ impl Ui {
             | flag(c.windows_e, keys::WINDOWS_E)
             | flag(c.preview, keys::SPACE);
         keys::want(all);
+        takeover::ON.store(c.replace_explorer, std::sync::atomic::Ordering::Relaxed);
         let with = match c.search_keys {
             SearchKeys::CtrlSpace => MOD_CONTROL,
             SearchKeys::AltSpace => MOD_ALT,
@@ -355,6 +436,12 @@ impl Ui {
         unsafe {
             let _ = UnregisterHotKey(Some(self.host), HOTKEY_SEARCH);
             let _ = RegisterHotKey(Some(self.host), HOTKEY_SEARCH, with | MOD_NOREPEAT, VK_SPACE.0 as u32);
+            for (id, with) in [(HOTKEY_SWITCH, MOD_ALT), (HOTKEY_SWITCH_BACK, MOD_ALT | MOD_SHIFT)] {
+                let _ = UnregisterHotKey(Some(self.host), id);
+                if self.config.alt_tab {
+                    let _ = RegisterHotKey(Some(self.host), id, with, VK_TAB.0 as u32);
+                }
+            }
         }
     }
 
@@ -362,10 +449,10 @@ impl Ui {
 
     pub(super) fn live_now(&self) -> Vec<Live> {
         let mut out = Vec::new();
-        if !self.in_use.camera.is_empty() {
+        if !self.in_use.camera.is_empty() && self.config.shown.camera {
             out.push(Live::Camera);
         }
-        if !self.in_use.microphone.is_empty() {
+        if !self.in_use.microphone.is_empty() && self.config.shown.microphone {
             out.push(Live::Microphone);
         }
         if self.countdown.is_some() {

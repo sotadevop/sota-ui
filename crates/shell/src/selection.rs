@@ -27,13 +27,21 @@ pub fn of(front: HWND) -> Option<String> {
     }
     let desktop = class == "Progman" || class == "WorkerW";
     unsafe {
-        let windows: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_ALL).ok()?;
         if desktop {
+            let windows: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_ALL).ok()?;
             let mut hwnd = 0;
             let nothing = VARIANT::default();
             let found = windows.FindWindowSW(&nothing, &nothing, SWC_DESKTOP, &mut hwnd, SWFO_NEEDDISPATCH).ok()?;
             return selected(&browser(&found)?);
         }
+    }
+    in_view(&view_of(front)?)
+}
+
+/// The list of files in a window of Windows' explorer.
+pub fn view_of(front: HWND) -> Option<IFolderView2> {
+    unsafe {
+        let windows: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_ALL).ok()?;
         // Every tab is a "window" of its own with the same frame. The visible tab is the first one.
         let tab = FindWindowExW(Some(front), None, w!("ShellTabWindowClass"), None).ok();
         for i in 0..windows.Count().ok()? {
@@ -41,7 +49,7 @@ pub fn of(front: HWND) -> Option<String> {
             let Some(browser) = browser(&found) else { continue };
             let Ok(window) = browser.GetWindow() else { continue };
             if Some(window) == tab || (tab.is_none() && GetAncestor(window, GA_ROOT) == front) {
-                return selected(&browser);
+                return browser.QueryActiveShellView().ok()?.cast().ok();
             }
         }
     }

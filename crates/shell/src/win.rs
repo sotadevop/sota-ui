@@ -112,20 +112,21 @@ pub fn animations_on() -> bool {
 
 /// Opens a shortcut, exe, file or `shell:` address the same way a double click does.
 pub fn open(target: &str) -> bool {
-    // The file explorer is another copy of this program.
-    if target == crate::apps::FILES {
-        return open_files(None);
+    let ours = crate::takeover::ON.load(std::sync::atomic::Ordering::Relaxed);
+    if crate::apps::is_explorer(target) {
+        return if ours { open_files(&[]) } else { run("explorer.exe", None, None) };
     }
-    if std::path::Path::new(target).is_dir() {
-        return open_files(Some(target));
+    if ours && std::path::Path::new(target).is_dir() {
+        return open_files(&[target]);
     }
     run(target, None, None)
 }
 
-/// Opens our own file explorer.
-pub fn open_files(folder: Option<&str>) -> bool {
+/// Opens our own file explorer, which is another copy of this program. The options are a folder,
+/// or `--select` and a file.
+pub fn open_files(options: &[&str]) -> bool {
     let Ok(program) = std::env::current_exe() else { return false };
-    std::process::Command::new(program).arg("--files").args(folder).spawn().is_ok()
+    std::process::Command::new(program).arg("--files").args(options).spawn().is_ok()
 }
 
 pub fn open_as_admin(target: &str) -> bool {
@@ -134,6 +135,9 @@ pub fn open_as_admin(target: &str) -> bool {
 
 /// Opens the folder a file is in, with the file selected.
 pub fn show_in_folder(path: &str) -> bool {
+    if crate::takeover::ON.load(std::sync::atomic::Ordering::Relaxed) {
+        return open_files(&["--select", path]);
+    }
     run("explorer.exe", None, Some(&format!("/select,\"{path}\"")))
 }
 
@@ -144,6 +148,16 @@ fn run(target: &str, verb: Option<&str>, options: Option<&str>) -> bool {
     // Values up to 32 are error codes from the 16-bit days.
     let done = unsafe { ShellExecuteW(None, pointer(&verb), PCWSTR(target.as_ptr()), pointer(&options), None, SW_SHOWNORMAL) };
     done.0 as usize > 32
+}
+
+/// Keeps the screen on and the computer from falling asleep by itself, until it is turned off or
+/// sotaUI closes.
+pub fn keep_awake(on: bool) {
+    use windows::Win32::System::Power::*;
+    let what = if on { ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED } else { ES_CONTINUOUS };
+    unsafe {
+        SetThreadExecutionState(what);
+    }
 }
 
 pub fn copy_text(text: &str) {

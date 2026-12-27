@@ -78,10 +78,14 @@ fn read(listener: &UserNotificationListener) -> Result<Vec<Notice>> {
 
 fn one(n: &UserNotification) -> Result<(i64, Notice)> {
     let when = n.CreationTime()?.universal_time;
-    let app = n.AppInfo().and_then(|a| a.DisplayInfo()).and_then(|d| d.DisplayName()).unwrap_or_default();
+    let info = n.AppInfo();
+    let id = info.as_ref().ok().and_then(|a| a.AppUserModelId().ok()).unwrap_or_default().to_string_lossy();
+    let target = if id.is_empty() { String::new() } else { format!("{}{id}", crate::apps::APPS_FOLDER) };
+    let app = info.and_then(|a| a.DisplayInfo()).and_then(|d| d.DisplayName()).unwrap_or_default();
     let toast = n.Notification()?.Visual()?.GetBinding(&KnownNotificationBindings::ToastGeneric()?)?;
     let mut texts = toast.GetTextElements()?.into_iter().filter_map(|t| Some(t.Text().ok()?.to_string_lossy()));
     let title = texts.next().unwrap_or_default();
     let text = texts.collect::<Vec<_>>().join(" ").replace(['\r', '\n'], " ");
-    Ok((when, Notice { id: n.Id()?, app: app.to_string_lossy(), title, text, time: crate::status::time_of(when) }))
+    let time = crate::status::time_of(when);
+    Ok((when, Notice { id: n.Id()?, app: app.to_string_lossy(), title, text, time, target }))
 }

@@ -14,11 +14,10 @@ pub const MARGIN: f32 = 12.0;
 pub const LIVE_WIDTH: f32 = 206.0;
 /// A live item that only shows a symbol and a short text.
 pub const LIVE_SMALL: f32 = 112.0;
-pub const STATUS_WIDTH: f32 = 196.0;
-/// How much of the status area belongs to the clock.
-const CLOCK_WIDTH: f32 = 96.0;
-/// Computers without a battery show one symbol less.
-const BATTERY_WIDTH: f32 = 29.0;
+/// Room for a clock with a date.
+pub const CLOCK_WIDTH: f32 = 96.0;
+/// From one status symbol to the next.
+pub const STATUS_STEP: f32 = 29.0;
 /// The bar never gets closer than this to the sides of the screen.
 const SIDE: f32 = 12.0;
 
@@ -78,15 +77,16 @@ pub struct Layout {
     pub items: Vec<Rect>,
     pub live: Vec<Rect>,
     pub status: Rect,
+    clock_width: f32,
     /// Smaller than 1 when there are so many apps that the whole bar has to shrink to fit.
     pub scale: f32,
 }
 
 impl Layout {
-    /// `live` has the width of each live item (a song, a timer), `battery` says whether there is
-    /// one, `screen` is the width of the screen.
-    pub fn new(kind: BarLayout, items: usize, live: &[f32], battery: bool, screen: f32) -> Self {
-        let mut out = Self::at_full_size(kind, items, live, battery);
+    /// `live` has the width of each live item (a song, a timer), `status` the widths of the status
+    /// symbols and of the clock, `screen` is the width of the screen.
+    pub fn new(kind: BarLayout, items: usize, live: &[f32], status: (f32, f32), screen: f32) -> Self {
+        let mut out = Self::at_full_size(kind, items, live, status);
         let room = (screen - 2.0 * SIDE).max(1.0);
         if out.width > room {
             out.shrink(room / out.width);
@@ -94,7 +94,7 @@ impl Layout {
         out
     }
 
-    fn at_full_size(kind: BarLayout, items: usize, live: &[f32], battery: bool) -> Self {
+    fn at_full_size(kind: BarLayout, items: usize, live: &[f32], (symbols, clock): (f32, f32)) -> Self {
         let tile = |x: f32| Rect::new(x, PAD, TILE, TILE);
         let line = |x: f32| Rect::new(x, PAD + 8.0, 1.0, TILE - 16.0);
         let mut out = Self { height: BAR_HEIGHT, scale: 1.0, ..Default::default() };
@@ -124,9 +124,9 @@ impl Layout {
             out.live.push(Rect::new(x, PAD, *width, TILE));
             x += width + GAP;
         }
-        let status = STATUS_WIDTH - if battery { 0.0 } else { BATTERY_WIDTH };
-        out.status = Rect::new(x, PAD, status, TILE);
-        x += status + PAD;
+        out.status = Rect::new(x, PAD, symbols + clock, TILE);
+        out.clock_width = clock;
+        x += symbols + clock + PAD;
         let left = out.pieces.last().map_or(0.0, |p| p.right() + GAP);
         out.pieces.push(Rect::new(left, 0.0, x - left, BAR_HEIGHT));
         out.width = x;
@@ -148,7 +148,7 @@ impl Layout {
 
     /// The clock takes the right part of the status area.
     pub fn clock(&self) -> Rect {
-        let left = self.status.w - CLOCK_WIDTH * self.scale;
+        let left = self.status.w - self.clock_width * self.scale;
         Rect::new(self.status.x + left, self.status.y, self.status.w - left, self.status.h)
     }
 
@@ -180,6 +180,9 @@ impl Layout {
 mod tests {
     use super::*;
 
+    /// Network, sound, battery and a clock with a date.
+    const FULL: (f32, f32) = (100.0, CLOCK_WIDTH);
+
     // The widths of the approved mockup without its search button: 304 + 66n for one bar,
     // 313 + 66n for two pieces,
     // plus 216 while something is playing.
@@ -187,16 +190,16 @@ mod tests {
     fn widths_match_the_mockup() {
         for n in 1..12 {
             let apps = 66.0 * n as f32;
-            assert_eq!(Layout::new(BarLayout::OneBar, n, &[], true, 5000.0).width, 304.0 + apps);
-            assert_eq!(Layout::new(BarLayout::OneBar, n, &[LIVE_WIDTH], true, 5000.0).width, 520.0 + apps);
-            assert_eq!(Layout::new(BarLayout::TwoPieces, n, &[], true, 5000.0).width, 313.0 + apps);
+            assert_eq!(Layout::new(BarLayout::OneBar, n, &[], FULL, 5000.0).width, 304.0 + apps);
+            assert_eq!(Layout::new(BarLayout::OneBar, n, &[LIVE_WIDTH], FULL, 5000.0).width, 520.0 + apps);
+            assert_eq!(Layout::new(BarLayout::TwoPieces, n, &[], FULL, 5000.0).width, 313.0 + apps);
         }
     }
 
     #[test]
     fn pieces_have_a_gap() {
-        assert_eq!(Layout::new(BarLayout::OneBar, 5, &[LIVE_WIDTH], true, 5000.0).pieces.len(), 1);
-        let two = Layout::new(BarLayout::TwoPieces, 5, &[LIVE_WIDTH], true, 5000.0);
+        assert_eq!(Layout::new(BarLayout::OneBar, 5, &[LIVE_WIDTH], FULL, 5000.0).pieces.len(), 1);
+        let two = Layout::new(BarLayout::TwoPieces, 5, &[LIVE_WIDTH], FULL, 5000.0);
         assert_eq!(two.pieces.len(), 2);
         assert_eq!(two.pieces[1].x - two.pieces[0].right(), GAP);
         assert_eq!(two.hit(two.pieces[0].right() + 5.0, 30.0), None);
@@ -207,7 +210,7 @@ mod tests {
 
     #[test]
     fn many_apps_shrink_the_bar() {
-        let l = Layout::new(BarLayout::OneBar, 40, &[LIVE_WIDTH], true, 1920.0);
+        let l = Layout::new(BarLayout::OneBar, 40, &[LIVE_WIDTH], FULL, 1920.0);
         assert!((l.width - 1896.0).abs() < 0.01);
         assert!(l.scale < 1.0 && l.height < BAR_HEIGHT);
         assert!(l.status.right() < l.width);
@@ -215,7 +218,7 @@ mod tests {
 
     #[test]
     fn hits() {
-        let l = Layout::new(BarLayout::OneBar, 3, &[LIVE_WIDTH], true, 1920.0);
+        let l = Layout::new(BarLayout::OneBar, 3, &[LIVE_WIDTH], FULL, 1920.0);
         assert_eq!(l.hit(l.start.x + 1.0, 1.0), Some(Part::Start)); // above the tile still counts
         assert_eq!(l.hit(l.items[2].center_x(), 40.0), Some(Part::Item(2)));
         assert_eq!(l.hit(l.items[1].right() + 4.0, 40.0), Some(Part::Item(1)));
@@ -228,14 +231,22 @@ mod tests {
 
     #[test]
     fn no_battery_no_gap() {
-        let with = Layout::new(BarLayout::OneBar, 3, &[], true, 1920.0);
-        let without = Layout::new(BarLayout::OneBar, 3, &[], false, 1920.0);
+        let with = Layout::new(BarLayout::OneBar, 3, &[], FULL, 1920.0);
+        let without = Layout::new(BarLayout::OneBar, 3, &[], (100.0 - STATUS_STEP, CLOCK_WIDTH), 1920.0);
         assert_eq!(with.width - without.width, 29.0);
         assert_eq!(with.clock().w, without.clock().w);
     }
 
     #[test]
+    fn no_clock_no_place() {
+        let l = Layout::new(BarLayout::OneBar, 3, &[], (FULL.0, 0.0), 1920.0);
+        assert_eq!(l.hit(l.status.right() - 5.0, 40.0), Some(Part::Status));
+        let l = Layout::new(BarLayout::OneBar, 3, &[], (0.0, CLOCK_WIDTH), 1920.0);
+        assert_eq!(l.hit(l.status.x + 5.0, 40.0), Some(Part::Clock));
+    }
+
+    #[test]
     fn empty_bar_has_one_line() {
-        assert_eq!(Layout::new(BarLayout::OneBar, 0, &[], true, 1920.0).lines.len(), 1);
+        assert_eq!(Layout::new(BarLayout::OneBar, 0, &[], FULL, 1920.0).lines.len(), 1);
     }
 }

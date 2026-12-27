@@ -2,7 +2,7 @@
 
 use crate::paint::*;
 use crate::status::{Network, Status};
-use sotaui_core::config::{App, Group, GroupIcon, Item};
+use sotaui_core::config::{App, Group, GroupIcon, Item, Shown};
 use sotaui_core::glyphs;
 use sotaui_core::layout::*;
 use sotaui_core::symbols;
@@ -60,6 +60,7 @@ pub enum LiveView<'a> {
 pub struct Scene<'a> {
     pub slots: &'a [Slot],
     pub status: &'a Status,
+    pub shown: &'a Shown,
     /// There are notifications nobody has looked at yet.
     pub news: bool,
     pub live: Vec<LiveView<'a>>,
@@ -179,9 +180,10 @@ impl Bar {
                 }
             }
         }
-        self.paint_status(c, l, k, scene.status);
-        if scene.news {
-            let clock = l.clock();
+        self.paint_status(c, l, k, scene.status, scene.shown);
+        if scene.news && scene.shown.news {
+            // Without a clock, the dot sits on the symbols.
+            let clock = if l.clock().w > 0.0 { l.clock() } else { l.status };
             c.fill(Rect::new(clock.right() - 7.0 * k, clock.y + 7.0 * k, 7.0 * k, 7.0 * k), 3.5 * k, ACCENT);
         }
     }
@@ -216,7 +218,7 @@ impl Bar {
         }
     }
 
-    fn paint_status(&self, c: &Canvas, l: &Layout, k: f32, s: &Status) {
+    fn paint_status(&self, c: &Canvas, l: &Layout, k: f32, s: &Status, shown: &Shown) {
         let clock = l.clock();
         let icons = Rect { w: l.status.w - clock.w, ..l.status };
         match self.hover {
@@ -224,26 +226,96 @@ impl Bar {
             Some(Part::Status) => c.fill(icons, TILE_RADIUS * k, white(0.12)),
             _ => {}
         }
-        let place = |i: f32| Rect::new(icons.x + (10.0 + 29.0 * i) * k, icons.center_y() - 10.0 * k, 20.0 * k, 20.0 * k);
-        let net = match s.network {
-            Network::Wifi => symbols::WIFI,
-            Network::Cable => symbols::CABLE,
-            Network::None => symbols::OFFLINE,
-        };
-        c.symbol(net, place(0.0), 24.0, TEXT, 1.9);
-        let sound = place(1.0);
-        c.symbol(symbols::SPEAKER, sound, 24.0, TEXT, 1.9);
-        match s.volume {
-            None => c.symbol(symbols::SOUND_OFF, sound, 24.0, TEXT, 1.9),
-            Some(v) => {
-                if v > 0.0 {
-                    c.symbol(symbols::SOUND_LOW, sound, 24.0, TEXT, 1.9);
+        let mut x = icons.x + 10.0 * k;
+        for sign in signs(shown, s) {
+            let place = Rect::new(x, icons.center_y() - 10.0 * k, 20.0 * k, 20.0 * k);
+            x += sign.width() * k;
+            paint_sign(c, sign, place, k, s);
+        }
+        // One line alone is in the middle, two share the height.
+        let whole = Rect::new(clock.x, clock.y, clock.w - 12.0 * k, clock.h);
+        let (time, date) = (font(17.0 * k, 700, Align::Right), font(13.0 * k, 400, Align::Right));
+        match (shown.time, shown.date) {
+            (true, true) => {
+                let upper = Rect { y: clock.y + 7.0 * k, h: 23.0 * k, ..whole };
+                c.text(&s.time, upper, time, TEXT);
+                c.text(&s.date, Rect { y: upper.bottom() - 1.0 * k, h: 18.0 * k, ..upper }, date, TEXT);
+            }
+            (true, false) => c.text(&s.time, whole, time, TEXT),
+            (false, true) => c.text(&s.date, whole, Font { weight: 600, ..date }, TEXT),
+            (false, false) => {}
+        }
+    }
+}
+
+/// One of the small symbols next to the clock.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Sign {
+    Network,
+    Sound,
+    Battery,
+    Percent,
+    Controls,
+}
+
+impl Sign {
+    fn width(self) -> f32 {
+        if self == Sign::Percent { 41.0 } else { STATUS_STEP }
+    }
+}
+
+/// The symbols to show. There is always one, because a click on them opens the quick settings.
+pub fn signs(shown: &Shown, status: &Status) -> Vec<Sign> {
+    let battery = status.battery.is_some();
+    let all = [
+        (shown.network, Sign::Network),
+        (shown.sound, Sign::Sound),
+        (shown.battery && battery, Sign::Battery),
+        (shown.battery_percent && battery, Sign::Percent),
+        (shown.controls, Sign::Controls),
+    ];
+    let out: Vec<Sign> = all.into_iter().filter(|s| s.0).map(|s| s.1).collect();
+    if out.is_empty() { vec![Sign::Controls] } else { out }
+}
+
+/// The widths of the symbols and of the clock.
+pub fn status_widths(painter: &Painter, shown: &Shown, status: &Status) -> (f32, f32) {
+    let symbols = 13.0 + signs(shown, status).iter().map(|s| s.width()).sum::<f32>();
+    let time = if shown.time { painter.text_width(&status.time, font(17.0, 700, Align::Right)) } else { 0.0 };
+    let date = if shown.date { painter.text_width(&status.date, font(13.0, 600, Align::Right)) } else { 0.0 };
+    let clock = match (shown.time, shown.date) {
+        (false, false) => 0.0,
+        // A steady width, so the bar does not move a little every day.
+        (_, true) => (time.max(date) + 24.0).max(CLOCK_WIDTH),
+        (true, false) => time + 24.0,
+    };
+    (symbols, (clock / 4.0).ceil() * 4.0)
+}
+
+fn paint_sign(c: &Canvas, sign: Sign, r: Rect, k: f32, s: &Status) {
+    match sign {
+        Sign::Network => {
+            let net = match s.network {
+                Network::Wifi => symbols::WIFI,
+                Network::Cable => symbols::CABLE,
+                Network::None => symbols::OFFLINE,
+            };
+            c.symbol(net, r, 24.0, TEXT, 1.9);
+        }
+        Sign::Sound => {
+            c.symbol(symbols::SPEAKER, r, 24.0, TEXT, 1.9);
+            match s.volume {
+                None => c.symbol(symbols::SOUND_OFF, r, 24.0, TEXT, 1.9),
+                Some(v) => {
+                    if v > 0.0 {
+                        c.symbol(symbols::SOUND_LOW, r, 24.0, TEXT, 1.9);
+                    }
+                    c.symbol(symbols::SOUND_HIGH, r, 24.0, if v > 0.5 { TEXT } else { white(0.3) }, 1.9);
                 }
-                c.symbol(symbols::SOUND_HIGH, sound, 24.0, if v > 0.5 { TEXT } else { white(0.3) }, 1.9);
             }
         }
-        if let Some(b) = s.battery {
-            let r = place(2.0);
+        Sign::Battery => {
+            let Some(b) = s.battery else { return };
             let u = r.w / 24.0;
             c.symbol(symbols::BATTERY, r, 24.0, TEXT, 1.9);
             let full = Rect::new(r.x + 4.2 * u, r.y + 10.2 * u, 12.6 * u * (b.percent as f32 / 100.0), 3.6 * u);
@@ -256,9 +328,13 @@ impl Bar {
             };
             c.fill(full, 1.0 * u, color);
         }
-        let text = Rect::new(clock.x, clock.y + 7.0 * k, clock.w - 12.0 * k, 23.0 * k);
-        c.text(&s.time, text, font(17.0 * k, 700, Align::Right), TEXT);
-        c.text(&s.date, Rect { y: text.bottom() - 1.0 * k, h: 18.0 * k, ..text }, font(13.0 * k, 400, Align::Right), TEXT);
+        Sign::Percent => {
+            if let Some(b) = s.battery {
+                let place = Rect::new(r.x - 3.0 * k, r.y, 40.0 * k, r.h);
+                c.text(&format!("{}%", b.percent), place, font(13.0 * k, 600, Align::Left), TEXT);
+            }
+        }
+        Sign::Controls => c.symbol(symbols::CONTROLS, r, 24.0, TEXT, 1.9),
     }
 }
 

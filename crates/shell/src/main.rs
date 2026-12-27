@@ -34,11 +34,15 @@ mod paint;
 #[cfg(windows)]
 mod panel;
 #[cfg(windows)]
+mod playback;
+#[cfg(windows)]
 mod preview;
 #[cfg(windows)]
 mod selection;
 #[cfg(windows)]
 mod status;
+#[cfg(windows)]
+mod takeover;
 #[cfg(windows)]
 mod tasks;
 #[cfg(windows)]
@@ -65,7 +69,7 @@ fn main() {
 #[cfg(windows)]
 mod app {
     use crate::layer::{self, WM_TASKS};
-    use crate::{explorer, ui};
+    use crate::{explorer, takeover, ui};
     use std::time::{Duration, Instant};
     use windows::Win32::Foundation::*;
     use windows::Win32::Graphics::Dwm::DwmFlush;
@@ -90,7 +94,7 @@ mod app {
                 return Ok(());
             }
             Some("--files") => {
-                let result = crate::files::run(options.get(1).map(String::as_str));
+                let result = crate::files::run(&options[1..]);
                 if let Err(problem) = &result {
                     report("The file explorer could not be opened.", &problem.to_string());
                 }
@@ -165,6 +169,10 @@ mod app {
     fn run(host: HWND) -> Result<()> {
         let mut ui = ui::Ui::new(host)?;
         #[cfg(debug_assertions)]
+        if let Some(count) = std::env::var("SOTAUI_DEMO_NOTICES").ok().and_then(|n| n.parse().ok()) {
+            ui.demo_notices(count);
+        }
+        #[cfg(debug_assertions)]
         if let Some(song) = demo_song() {
             ui.demo_song(song);
         }
@@ -215,6 +223,11 @@ mod app {
             }
             // Pop-ups and controls come and go all the time; only whole windows matter.
             let whole = event == EVENT_OBJECT_DESTROY || unsafe { GetAncestor(hwnd, GA_ROOT) } == hwnd;
+            if event == EVENT_OBJECT_DESTROY {
+                takeover::gone(hwnd);
+            } else if whole && event == EVENT_OBJECT_SHOW {
+                takeover::shown(hwnd);
+            }
             if whole {
                 unsafe {
                     let _ = PostMessageW(Some(HOST.get()), WM_TASKS, WPARAM(0), LPARAM(0));
@@ -222,6 +235,7 @@ mod app {
             }
         }
         HOST.set(host);
+        takeover::start();
         let others = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS;
         for (from, to, flags) in [
             // Also when sotaUI itself brings a window forward, so its icon is marked as active.

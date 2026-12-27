@@ -13,7 +13,7 @@ use crate::panel::{self, Action, Content, Drawer, Entry, IconTab, Setting, Slide
 use crate::status::{self, Status};
 use crate::views::Notice;
 use crate::win::{self, Screen};
-use crate::{autostart, explorer, keys, tasks, tray};
+use crate::{autostart, explorer, keys, takeover, tasks, thumbs, tray};
 use sotaui_core::config::*;
 use sotaui_core::drag::{self, Drop};
 use sotaui_core::glass::{self, Image};
@@ -49,7 +49,11 @@ const TIMER_EDGE: usize = 6;
 const TIMER_COUNT: usize = 7;
 const TIMER_SWITCH: usize = 8;
 const TIMER_PREVIEW: usize = 9;
+const TIMER_PICTURE: usize = 10;
+const TIMER_ALT: usize = 11;
 const HOTKEY_SEARCH: i32 = 1;
+const HOTKEY_SWITCH: i32 = 2;
+const HOTKEY_SWITCH_BACK: i32 = 3;
 
 struct Window {
     hwnd: HWND,
@@ -66,6 +70,8 @@ enum Shows {
     Chooser(usize),
     /// A menu, with the part of the bar it belongs to.
     Menu(Option<Part>),
+    /// Chooses what is on the bar.
+    Bar,
     Start,
     Search,
     Quick,
@@ -93,7 +99,10 @@ struct State {
     first: usize,
     chosen: usize,
     found: Vec<Found>,
+    /// All apps, all notifications, or the preview as large as the screen.
     show_all: bool,
+    /// The quick settings are being changed.
+    arranging: bool,
     /// Months from now, in the calendar.
     month: i32,
     editing: Option<panel::Naming>,
@@ -113,7 +122,16 @@ struct Panel {
     over: Option<usize>,
     /// The slider being dragged.
     slide: Option<Slider>,
+    /// The quick setting being dragged, and the one it changed places with last.
+    held: Option<(Quick, Option<Quick>)>,
+    /// Where the mouse holds the panel while it is moved.
+    grabbed: Option<(i32, i32)>,
+    /// How far it was moved from its usual place.
+    moved: (i32, i32),
+    /// When it started to slide in.
     opened: Instant,
+    /// When its window was made.
+    made: Instant,
     settled: bool,
     /// The window that had the keyboard before.
     before: HWND,
@@ -182,9 +200,13 @@ pub struct Ui {
     notice_list: Vec<Notice>,
     /// The newest one the user has seen.
     seen_notice: Option<u32>,
+    next_news: Instant,
     controls: Controls,
     user: String,
     switching: Option<switch::Switching>,
+    thumbs: thumbs::Thumbs,
+    /// Set while Windows is kept from sleeping.
+    awake: bool,
     peek: peek::Peek,
     in_use: InUse,
     in_use_news: std::sync::mpsc::Receiver<InUse>,
@@ -262,9 +284,12 @@ impl Ui {
             notices: Notices::new(poster(host, WM_NOTICES)),
             notice_list: Vec::new(),
             seen_notice: None,
+            next_news: Instant::now(),
             controls: Controls::default(),
             user: win::user_name(),
             switching: None,
+            thumbs: thumbs::Thumbs::new(poster(host, WM_THUMBS)),
+            awake: false,
             peek: peek::Peek::new(host),
             in_use: InUse::default(),
             in_use_news: in_use::watch(poster(host, WM_IN_USE)),
@@ -299,16 +324,20 @@ impl Ui {
             ui.config.items.extend(pins);
             ui.config.pins_imported = true;
         }
-        if !ui.config.files_added {
-            // Next to the icon of Windows' explorer, or first.
-            let explorer = Identity::new(None, Some(&apps::explorer_exe()));
-            let is_explorer = |i: &Item| matches!(i, Item::App(a) if apps::identity_of(&a.target).matches(&explorer));
-            let at = ui.config.items.iter().position(is_explorer).map_or(0, |i| i + 1);
-            ui.config.pin(at, apps::files_app());
-            ui.config.files_added = true;
+        // There is one file explorer. Windows' icon stays where it is if both are on the bar.
+        let is_explorer = |i: &Item| matches!(i, Item::App(a) if apps::is_explorer(&a.target));
+        if ui.config.items.iter().filter(|i| is_explorer(i)).count() > 1 {
+            ui.config.items.retain(|i| !matches!(i, Item::App(a) if a.target == apps::FILES));
+        }
+        for item in &mut ui.config.items {
+            if let Item::App(a) = item
+                && a.target == apps::FILES
+            {
+                a.name = apps::files_app().name;
+            }
         }
         ui.save();
-        ui.status = ui.reader.read();
+        ui.status = ui.reader.read(ui.config.shown.seconds);
         ui.load_wallpaper();
         explorer::hide();
         ui.reserve_space();
@@ -323,7 +352,7 @@ impl Ui {
         unsafe {
             let _ = RegisterShellHookWindow(host);
             DragAcceptFiles(ui.bar_layer.hwnd, true);
-            SetTimer(Some(host), TIMER_CLOCK, status::until_next_minute(), None);
+            SetTimer(Some(host), TIMER_CLOCK, status::until_next_tick(ui.config.shown.seconds), None);
         }
         Ok(ui)
     }
@@ -375,7 +404,9 @@ impl Ui {
         unsafe {
             SHAppBarMessage(ABM_REMOVE, &mut data);
             let _ = DeregisterShellHookWindow(self.host);
-            let _ = UnregisterHotKey(Some(self.host), HOTKEY_SEARCH);
+            for key in [HOTKEY_SEARCH, HOTKEY_SWITCH, HOTKEY_SWITCH_BACK] {
+                let _ = UnregisterHotKey(Some(self.host), key);
+            }
         }
         self.bar_layer.hide();
         self.bar_shadow.layer.hide();
@@ -386,6 +417,11 @@ impl Ui {
     fn refresh_windows(&mut self) {
         let now = tasks::list();
         self.windows.retain(|w| now.contains(&w.hwnd));
+        let gone = |name: &str| {
+            let id = name.strip_prefix("window:").and_then(|id| id.parse::<isize>().ok());
+            id.is_some_and(|id| !now.iter().any(|w| w.0 as isize == id))
+        };
+        self.icons.borrow_mut().retain(|name, _| !gone(name));
         for hwnd in now {
             if !self.windows.iter().any(|w| w.hwnd == hwnd)
                 && let Some((identity, app)) = apps::app_of(hwnd)
@@ -402,6 +438,12 @@ impl Ui {
         let front = tasks::active();
         // Our own panels do not count: the app below them still looks active.
         if !self.is_ours(front) {
+            if self.active != front {
+                // Once it has settled, a picture of it is taken for the window switcher.
+                unsafe {
+                    SetTimer(Some(self.host), TIMER_PICTURE, 700, None);
+                }
+            }
             self.active = front;
             let id = front.0 as isize;
             self.used.retain(|w| *w != id);
@@ -444,7 +486,8 @@ impl Ui {
         self.live = self.live_now();
         let live: Vec<f32> = self.live.iter().map(|l| if *l == Live::Song { LIVE_WIDTH } else { LIVE_SMALL }).collect();
         let width = self.screen.width() as f32 / self.screen.scale;
-        self.bar.layout = Layout::new(self.config.layout, self.slots.len(), &live, self.status.battery.is_some(), width);
+        let status = crate::bar::status_widths(&self.painter, &self.config.shown, &self.status);
+        self.bar.layout = Layout::new(self.config.layout, self.slots.len(), &live, status, width);
         let size = ((TILE - 2.0 * START_INSET) * self.bar.layout.scale * self.screen.scale).round() as u32;
         if size != self.start_size {
             self.start = apps::start_logo(size).and_then(|i| self.painter.picture(&i));
@@ -532,6 +575,7 @@ impl Ui {
         Scene {
             slots: &self.slots,
             status: &self.status,
+            shown: &self.config.shown,
             news: self.notice_list.first().is_some_and(|n| Some(n.id) != self.seen_notice),
             live: self.live.iter().map(|l| self.live_view(*l)).collect(),
             start: self.start.as_ref(),
@@ -593,7 +637,14 @@ impl Ui {
         let drawer = Drawer { icons: &icons, pictures: &pictures };
         let (width, height) = ((p.content.width * scale).ceil() as i32, (p.content.height * scale).ceil() as i32);
         let (content, behind, over) = (&p.content, p.behind.as_ref(), p.over);
-        let seen = p.seen();
+        let whole_screen = matches!(p.shows, Shows::Switcher | Shows::Preview);
+        let (sw, sh) = (self.screen.width() as f32, self.screen.height() as f32);
+        let (left, top) = ((p.x - self.screen.full.left) as f32, (p.y - self.screen.full.top) as f32);
+        let (seen, behind) = if whole_screen {
+            (Rect::new(left / sw, top / sh, width as f32 / sw, height as f32 / sh), self.wallpaper.as_ref())
+        } else {
+            (p.seen(), behind)
+        };
         p.layer.paint(&self.painter, width, height, scale, |c| content.paint(c, &self.painter, behind, seen, over, &drawer));
         p.layer.show(p.x, y, eased);
         let first = !p.shadow.layer.is_visible();
@@ -601,6 +652,9 @@ impl Ui {
         p.shadow.show(&whole, p.content.radius, p.x, y, scale, eased);
         if first {
             p.shadow.layer.place_behind(&p.layer);
+        }
+        if p.shows == Shows::Preview {
+            self.peek.place_video(&p.content, p.x, y, scale);
         }
         p.settled = t >= 1.0;
         let more = !p.settled;
@@ -717,13 +771,9 @@ impl Ui {
     }
 
     fn bar_menu(&mut self, x: f32) {
-        let layout = |text: &str, kind| Entry::Row(text.into(), self.config.layout == kind, Action::Layout(kind));
         let entries = vec![
-            layout("One bar", BarLayout::OneBar),
-            layout("Two pieces", BarLayout::TwoPieces),
-            Entry::Line,
+            panel::row("Customize the bar...", Action::BarSettings),
             Entry::Row("Hide the taskbar when not in use".into(), self.config.auto_hide, Action::Set(Setting::AutoHide)),
-            Entry::Row("Show what is playing".into(), self.config.now_playing, Action::NowPlaying),
             panel::row("Keys...", Action::Settings),
             Entry::Row("Start with Windows".into(), autostart::is_on(), Action::Autostart),
             Entry::Row("Show the Windows taskbar".into(), self.windows_taskbar, Action::WindowsTaskbar),
@@ -980,6 +1030,10 @@ impl Ui {
             self.handle_edge(m);
         } else if self.panel.as_ref().is_some_and(|p| p.layer.hwnd == m.hwnd) {
             self.handle_panel(m);
+        } else if self.peek.is_video(m.hwnd) {
+            if m.id == WM_LBUTTONUP {
+                self.act(Action::PlayFile);
+            }
         } else if m.hwnd == self.host {
             self.handle_host(m);
         }
@@ -1078,21 +1132,30 @@ impl Ui {
             WM_NOTICES => self.take_notices(),
             WM_THUMBS => self.take_thumbs(),
             WM_PREVIEW => self.take_preview(),
+            WM_MEDIA => self.media_news(m.w as u32),
             WM_IN_USE => {
                 while let Ok(now) = self.in_use_news.try_recv() {
                     self.in_use = now;
                 }
                 self.arrange();
             }
-            WM_HOTKEY => self.toggle_search(),
+            WM_HOTKEY => match m.w as i32 {
+                HOTKEY_SWITCH => self.switch_by_hotkey(keys::SWITCH_NEXT),
+                HOTKEY_SWITCH_BACK => self.switch_by_hotkey(keys::SWITCH_BACK),
+                _ => self.toggle_search(),
+            },
             WM_STATUS | WM_POWERBROADCAST => self.refresh_status(),
             WM_TASKS => self.refresh_windows_soon(),
             WM_TIMER => match m.w {
                 TIMER_CLOCK => {
                     self.refresh_status();
-                    self.notices.ask(notices::Ask::Refresh);
+                    // With seconds on the clock, this runs far more often than there is news.
+                    if !self.config.shown.seconds || Instant::now() >= self.next_news {
+                        self.next_news = Instant::now() + Duration::from_secs(30);
+                        self.notices.ask(notices::Ask::Refresh);
+                    }
                     unsafe {
-                        SetTimer(Some(self.host), TIMER_CLOCK, status::until_next_minute(), None);
+                        SetTimer(Some(self.host), TIMER_CLOCK, status::until_next_tick(self.config.shown.seconds), None);
                     }
                 }
                 TIMER_TASKS => {
@@ -1107,6 +1170,8 @@ impl Ui {
                 TIMER_COUNT => self.count_down(),
                 TIMER_SWITCH => self.show_switcher(),
                 TIMER_PREVIEW => self.follow_selection(),
+                TIMER_PICTURE => self.take_picture(),
+                TIMER_ALT => self.watch_alt(),
                 TIMER_TIP => {
                     unsafe {
                         let _ = KillTimer(Some(self.host), TIMER_TIP);
@@ -1176,11 +1241,25 @@ impl Ui {
     }
 
     fn refresh_status(&mut self) {
-        let status = self.reader.read();
+        let status = self.reader.read(self.config.shown.seconds);
         if status != self.status {
             self.status = status;
             self.arrange();
         }
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn demo_notices(&mut self, count: u32) {
+        let notice = |id| Notice {
+            id,
+            app: "Mail".into(),
+            title: format!("Message {id}"),
+            text: "Can you have a look at the new drawings before lunch?".into(),
+            time: "14:05".into(),
+            target: String::new(),
+        };
+        self.notice_list = (1..=count).map(notice).collect();
+        self.dirty = true;
     }
 
     #[cfg(debug_assertions)]

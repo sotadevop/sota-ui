@@ -264,7 +264,7 @@ pub fn search(typed: &str) -> Vec<char> {
     }
     let score = |g: &(char, &str, &str)| find::score(&g.1.to_lowercase(), &typed).max(find::score(g.2, &typed).map(|s| s / 2));
     let mut found: Vec<(u32, char)> = GLYPHS.iter().filter_map(|g| Some((score(g)?, g.0))).collect();
-    found.sort_by(|a, b| b.0.cmp(&a.0));
+    found.sort_by_key(|f| std::cmp::Reverse(f.0));
     found.into_iter().map(|f| f.1).collect()
 }
 

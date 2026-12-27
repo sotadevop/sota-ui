@@ -9,6 +9,7 @@
 //! something that could do that.
 
 mod look;
+mod menu;
 mod tab;
 
 use crate::apps::{self, Loader};
@@ -50,7 +51,9 @@ const WM_ICONS: u32 = WM_APP + 1;
 const WM_MOVED: u32 = WM_APP + 2;
 const TIMER_FOOT: usize = 1;
 const TIMER_RENAME: usize = 2;
+const TIMER_SELECT: usize = 3;
 
+const BACK: u32 = 0x171c28;
 const FIELD_COLOR: COLORREF = COLORREF(0x0048_3830);
 
 pub enum Event {
@@ -73,6 +76,9 @@ struct Files {
     over: Cell<Option<usize>>,
     front: Cell<bool>,
     foot: RefCell<String>,
+    /// The colour behind the files. Windows decides about it in the end, so the window follows it.
+    back: Cell<u32>,
+    search_hint: Cell<bool>,
     address: HWND,
     search: HWND,
     font: Cell<HFONT>,
@@ -81,6 +87,8 @@ struct Files {
     icons: RefCell<HashMap<String, Option<Picture>>>,
     loader: Loader,
     new_folder: RefCell<Option<std::path::PathBuf>>,
+    /// A file to select once the list has it, and how often that was tried.
+    select: RefCell<Option<(std::path::PathBuf, u32)>>,
 }
 
 thread_local!(static FILES: RefCell<Option<Rc<Files>>> = const { RefCell::new(None) });
@@ -89,7 +97,8 @@ fn files() -> Option<Rc<Files>> {
     FILES.with(|f| f.try_borrow().ok().and_then(|f| f.clone()))
 }
 
-pub fn run(start: Option<&str>) -> Result<()> {
+/// `options` are a folder, or `--select` and a file.
+pub fn run(options: &[String]) -> Result<()> {
     unsafe {
         OleInitialize(None)?;
         tab::prefer_dark();
@@ -114,7 +123,7 @@ pub fn run(start: Option<&str>) -> Result<()> {
         let window = CreateWindowExW(
             WINDOW_EX_STYLE(0),
             CLASS,
-            w!("Files"),
+            w!("File Explorer"),
             WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
@@ -127,7 +136,8 @@ pub fn run(start: Option<&str>) -> Result<()> {
         )?;
         let files = Rc::new(Files::new(window)?);
         FILES.with(|f| *f.borrow_mut() = Some(files.clone()));
-        files.set_up(start);
+        menu::watch();
+        files.set_up(options);
         let mut message = MSG::default();
         while GetMessageW(&mut message, None, 0, 0).0 > 0 {
             if files.takes(&message) {
@@ -181,9 +191,8 @@ impl Files {
                 CreateWindowExW(WINDOW_EX_STYLE(0), w!("EDIT"), None, style, 0, 0, 0, 0, Some(window), None, None, None)
             };
             let address = edit(WINDOW_STYLE(0))?;
-            let search = edit(WS_VISIBLE)?;
+            let search = edit(WINDOW_STYLE(0))?;
             let _ = SHAutoComplete(address, SHACF_FILESYS_DIRS | SHACF_AUTOSUGGEST_FORCE_ON);
-            SendMessageW(search, EM_SETCUEBANNER, Some(WPARAM(1)), Some(LPARAM(w!("Search this folder").0 as isize)));
             for edit in [address, search] {
                 tab::allow_dark(edit);
                 let _ = SetWindowTheme(edit, w!("DarkMode_CFD"), PCWSTR::null());
@@ -202,6 +211,8 @@ impl Files {
                 over: Cell::new(None),
                 front: Cell::new(true),
                 foot: Default::default(),
+                back: Cell::new(BACK),
+                search_hint: Cell::new(true),
                 address,
                 search,
                 font: Default::default(),
@@ -210,11 +221,12 @@ impl Files {
                 icons: Default::default(),
                 loader: Loader::new(ready),
                 new_folder: Default::default(),
+                select: Default::default(),
             })
         }
     }
 
-    fn set_up(self: &Rc<Self>, start: Option<&str>) {
+    fn set_up(self: &Rc<Self>, options: &[String]) {
         unsafe {
             // The bar tells windows of this program apart from its own by this id.
             if let Ok(store) = SHGetPropertyStoreForWindow::<IPropertyStore>(self.window) {
@@ -223,8 +235,8 @@ impl Files {
             tab::allow_dark(self.window);
             let on = BOOL(1);
             let _ = DwmSetWindowAttribute(self.window, DWMWA_USE_IMMERSIVE_DARK_MODE, &on as *const _ as _, 4);
-            let border = COLORREF(0x0052_4238);
-            let _ = DwmSetWindowAttribute(self.window, DWMWA_BORDER_COLOR, &border as *const _ as _, 4);
+            let none: u32 = DWMWA_COLOR_NONE;
+            let _ = DwmSetWindowAttribute(self.window, DWMWA_BORDER_COLOR, &none as *const _ as _, 4);
             // Applies the frame from WM_NCCALCSIZE, and gives the window a useful size.
             let k = self.scale.get();
             let area = win::Screen::main().full;
@@ -234,7 +246,15 @@ impl Files {
             self.set_font();
         }
         self.load_places();
-        self.open_tab(start.and_then(item).or_else(|| item(THIS_PC)));
+        let start = match options {
+            [how, file, ..] if how == "--select" => {
+                *self.select.borrow_mut() = Some((file.into(), 0));
+                std::path::Path::new(file).parent().and_then(|f| item(f.to_str()?))
+            }
+            [folder, ..] => item(folder),
+            [] => None,
+        };
+        self.open_tab(start.or_else(|| item(THIS_PC)));
         unsafe {
             let _ = ShowWindow(self.window, SW_SHOWNORMAL);
             let _ = SetForegroundWindow(self.window);
@@ -334,6 +354,14 @@ impl Files {
             places.push(apps::from_path(&cloud));
         }
         places.push(apps::from_path(RECYCLE_BIN));
+        // Some places have no name of their own here, only a number. The folder has one.
+        places.retain_mut(|p| {
+            if p.name.starts_with("::") || p.name.trim().is_empty() {
+                let folder = std::path::Path::new(&p.target).file_name().map(|n| n.to_string_lossy().into_owned());
+                p.name = folder.filter(|_| !p.target.starts_with("::")).unwrap_or_default();
+            }
+            !p.name.is_empty()
+        });
         self.folders.set(places.len());
         let drives = unsafe { GetLogicalDrives() };
         for i in 0..26u8 {
@@ -349,7 +377,7 @@ impl Files {
         if let Some(tab) = self.tab() {
             let title = tab.title.borrow().clone();
             unsafe {
-                let _ = SetWindowTextW(self.window, &HSTRING::from(if title.is_empty() { "Files" } else { &title }));
+                let _ = SetWindowTextW(self.window, &HSTRING::from(if title.is_empty() { "File Explorer" } else { &title }));
             }
         }
         self.count();
@@ -368,6 +396,32 @@ impl Files {
         if *self.foot.borrow() != text {
             *self.foot.borrow_mut() = text;
             self.arrange();
+        }
+    }
+
+    /// Looks at two places in the list where there is no file.
+    fn match_list(&self) {
+        let list = self.list_place();
+        let k = self.scale.get();
+        let y = list.bottom - (5.0 * k) as i32;
+        let color = |x: i32| unsafe {
+            let mut p = POINT { x, y };
+            let _ = ClientToScreen(self.window, &mut p);
+            if !IsChild(self.window, WindowFromPoint(p)).as_bool() {
+                return None;
+            }
+            let dc = GetDC(None);
+            let c = GetPixel(dc, p.x, p.y).0;
+            ReleaseDC(None, dc);
+            (c != CLR_INVALID).then_some((c & 0xff) << 16 | (c & 0xff00) | (c >> 16 & 0xff))
+        };
+        let (left, right) = (color(list.left + (3.0 * k) as i32), color(list.right - (26.0 * k) as i32));
+        if let Some(back) = left.filter(|_| left == right)
+            // A light list would need dark text everywhere; then the difference stays.
+            && [16, 8, 0].iter().all(|at| back >> at & 0xff < 0x50)
+            && self.back.replace(back) != back
+        {
+            self.redraw();
         }
     }
 
@@ -468,6 +522,7 @@ impl Files {
                 folders: self.folders.get(),
                 foot: &self.foot.borrow(),
                 typing_address: self.typing_address.get(),
+                search_hint: self.search_hint.get(),
             },
             &self.painter,
         );
@@ -494,7 +549,7 @@ impl Files {
         if let Some(surface) = surface.as_ref() {
             let icon = |c: &Canvas, app: &App, r: Rect| self.paint_icon(c, app, r);
             let _ = self.painter.draw(surface, k, |c| {
-                look::paint(c, (w, h), &self.parts.borrow(), self.over.get(), self.front.get(), &icon);
+                look::paint(c, (w, h), &self.parts.borrow(), self.over.get(), self.front.get(), self.back.get(), &icon);
             });
             unsafe {
                 let _ = BitBlt(dc, 0, 0, pw, ph, Some(surface.dc()), 0, 0, SRCCOPY);
@@ -576,6 +631,7 @@ impl Files {
             Do::NewFolder => self.new_folder(),
             Do::View => self.view_menu(&tab),
             Do::Address => self.start_address(),
+            Do::Search => self.start_search(),
             Do::Crumb(i) => {
                 let target = tab.crumbs.borrow().get(i).map(|c| c.1.clone());
                 self.go(&tab, target, new_tab);
@@ -655,6 +711,27 @@ impl Files {
         }
     }
 
+    /// The list fills up in the background, so the file may not be in it yet.
+    fn select_file(&self) {
+        let next = self.select.borrow_mut().take();
+        let done = match (next, self.tab()) {
+            (Some((path, tries)), Some(tab)) => {
+                tab.select(&path);
+                let chosen = tab.view().and_then(|v| unsafe { v.ItemCount(SVGIO_SELECTION).ok() }).unwrap_or(0);
+                if chosen == 0 && tries < 15 {
+                    *self.select.borrow_mut() = Some((path, tries + 1));
+                }
+                chosen > 0 || tries >= 15
+            }
+            _ => true,
+        };
+        if done {
+            unsafe {
+                let _ = KillTimer(Some(self.window), TIMER_SELECT);
+            }
+        }
+    }
+
     // ---------------------------------------------------------------- typing
 
     fn start_address(&self) {
@@ -666,6 +743,16 @@ impl Files {
             let _ = ShowWindow(self.address, SW_SHOW);
             let _ = SetFocus(Some(self.address));
             SendMessageW(self.address, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
+        }
+    }
+
+    fn start_search(&self) {
+        self.search_hint.set(false);
+        self.arrange();
+        unsafe {
+            let _ = ShowWindow(self.search, SW_SHOW);
+            let _ = SetFocus(Some(self.search));
+            SendMessageW(self.search, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
         }
     }
 
@@ -731,13 +818,10 @@ impl Files {
                 (VK_UP, false, true, _) => self.act(Do::Up, false),
                 (VK_T, true, false, false) => self.act(Do::NewTab, false),
                 (VK_W, true, false, false) => self.close_tab(self.current.get()),
-                (VK_N, true, false, false) => _ = win::open(apps::FILES),
+                (VK_N, true, false, false) => _ = win::open_files(&[]),
                 (VK_N, true, false, true) => self.new_folder(),
                 (VK_L, true, false, false) | (VK_D, false, true, false) | (VK_F4, false, false, false) => self.start_address(),
-                (VK_F, true, false, false) | (VK_E, true, false, false) | (VK_F3, false, false, false) => unsafe {
-                    let _ = SetFocus(Some(self.search));
-                    SendMessageW(self.search, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
-                },
+                (VK_F, true, false, false) | (VK_E, true, false, false) | (VK_F3, false, false, false) => self.start_search(),
                 (VK_TAB, true, false, back) => {
                     let count = self.tabs.borrow().len();
                     self.show_tab((self.current.get() + if back { count - 1 } else { 1 }) % count);
@@ -808,9 +892,18 @@ impl Files {
                 }
             }
             WM_ICONS => self.take_icons(),
-            WM_MOVED => self.moved(),
+            WM_MOVED => {
+                self.moved();
+                if self.select.borrow().is_some() {
+                    unsafe {
+                        SetTimer(Some(self.window), TIMER_SELECT, 120, None);
+                    }
+                }
+            }
+            WM_TIMER if w.0 == TIMER_SELECT => self.select_file(),
             WM_TIMER if w.0 == TIMER_FOOT => {
                 if self.front.get() {
+                    self.match_list();
                     self.count();
                 }
             }
@@ -827,6 +920,17 @@ impl Files {
             WM_DEVICECHANGE => {
                 self.load_places();
                 self.arrange();
+            }
+            WM_COMMAND if l.0 == self.search.0 as isize => {
+                let writing = unsafe { GetFocus() } == self.search;
+                let empty = unsafe { GetWindowTextLengthW(self.search) } == 0;
+                if self.search_hint.replace(empty && !writing) != (empty && !writing) {
+                    unsafe {
+                        // The hint is behind the field, which shows only while it is of use.
+                        let _ = ShowWindow(self.search, if empty && !writing { SW_HIDE } else { SW_SHOW });
+                    }
+                    self.arrange();
+                }
             }
             WM_CTLCOLOREDIT => {
                 let dc = HDC(w.0 as _);
@@ -908,7 +1012,7 @@ unsafe extern "system" fn frame_procedure(hwnd: HWND, id: u32, w: WPARAM, l: LPA
         if id == WM_ERASEBKGND {
             let mut all = RECT::default();
             let _ = GetClientRect(hwnd, &mut all);
-            let brush = CreateSolidBrush(COLORREF(0x0028_1c17));
+            let brush = CreateSolidBrush(tab::BACK);
             FillRect(HDC(w.0 as _), &all, brush);
             let _ = DeleteObject(brush.into());
             return LRESULT(1);

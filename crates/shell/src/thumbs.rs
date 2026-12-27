@@ -5,28 +5,49 @@
 
 use crate::paint::Surface;
 use sotaui_core::glass::Image;
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
 use windows::Win32::Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-/// Takes the pictures, at most `width` x `height` pixels. `ready` is called on the other thread
-/// after each one.
-pub fn take(windows: Vec<isize>, width: i32, height: i32, ready: impl Fn() + Send + 'static) -> Receiver<(isize, Image)> {
-    let (send, pictures) = channel();
-    std::thread::spawn(move || {
-        for id in windows {
-            if let Some(image) = picture(HWND(id as _), width, height) {
-                // The switcher is closed again; the rest is not needed.
-                if send.send((id, image)).is_err() {
-                    return;
+type Order = (Vec<isize>, i32, i32);
+
+pub struct Thumbs {
+    ask: Sender<Order>,
+    pub pictures: Receiver<(isize, Image)>,
+}
+
+impl Thumbs {
+    /// `ready` is called on the other thread after each picture.
+    pub fn new(ready: impl Fn() + Send + 'static) -> Self {
+        let (ask, asked) = channel::<Order>();
+        let (send, pictures) = channel();
+        std::thread::spawn(move || {
+            let mut next = None;
+            while let Some((windows, width, height)) = next.take().or_else(|| asked.recv().ok()) {
+                for id in windows {
+                    if let Some(image) = picture(HWND(id as _), width, height) {
+                        if send.send((id, image)).is_err() {
+                            return;
+                        }
+                        ready();
+                    }
+                    // A newer order is more urgent than the rest of this one.
+                    next = asked.try_iter().last();
+                    if next.is_some() {
+                        break;
+                    }
                 }
-                ready();
             }
-        }
-    });
-    pictures
+        });
+        Self { ask, pictures }
+    }
+
+    /// Takes pictures of these windows, at most `width` x `height` pixels.
+    pub fn take(&self, windows: Vec<isize>, width: i32, height: i32) {
+        let _ = self.ask.send((windows, width, height));
+    }
 }
 
 fn picture(hwnd: HWND, width: i32, height: i32) -> Option<Image> {
@@ -57,6 +78,6 @@ fn picture(hwnd: HWND, width: i32, height: i32) -> Option<Image> {
         let from = from.filter(|r| r.right > r.left && r.bottom > r.top)?;
         let by = (width as f32 / (from.right - from.left) as f32).min(height as f32 / (from.bottom - from.top) as f32).min(1.0);
         // Protected videos and a few old programs come out black; their icon is more useful.
-        whole.shrink(from, by).filter(|i| i.pixels.chunks_exact(4).any(|p| p[..3] != [0, 0, 0]))
+        whole.shrink(from, by).filter(|i| i.pixels.as_chunks::<4>().0.iter().any(|p| p[..3] != [0, 0, 0]))
     }
 }

@@ -6,7 +6,7 @@
 
 use crate::catalog::{Found, Sort};
 use crate::paint::*;
-use sotaui_core::config::{App, BarLayout, Group, GroupIcon, SearchKeys};
+use sotaui_core::config::{App, BarLayout, Group, GroupIcon, Quick, SearchKeys};
 use sotaui_core::glyphs;
 use sotaui_core::layout::Rect;
 use sotaui_core::symbols;
@@ -39,7 +39,26 @@ pub enum Action {
     Pin(App),
     Unpin(usize),
     Layout(BarLayout),
-    NowPlaying,
+    /// Opens the panel to choose what the bar shows.
+    BarSettings,
+    /// Shows something on the bar, or stops showing it.
+    Show(OnBar),
+    /// Changes the quick settings, or finishes that.
+    EditQuick(bool),
+    /// Can be dragged to another place.
+    GrabQuick(Quick),
+    AddQuick(Quick),
+    RemoveQuick(Quick),
+    UsualQuick,
+    /// All notifications, or only the newest.
+    AllNotices(bool),
+    /// Opens the app a notification came from.
+    OpenNotice(u32, String),
+    /// The preview as large as the screen, or in its own size.
+    Large(bool),
+    /// Plays or pauses the previewed file, or turns its sound off and on.
+    PlayFile,
+    MuteFile,
     WindowsTaskbar,
     Autostart,
     PlayPause,
@@ -95,12 +114,33 @@ pub enum Switch {
     Bluetooth,
     Dark,
     Mute,
+    Microphone,
+    KeepAwake,
+}
+
+/// Everything on the bar that can be hidden.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum OnBar {
+    Network,
+    Sound,
+    Battery,
+    BatteryPercent,
+    Controls,
+    Time,
+    Seconds,
+    Date,
+    News,
+    Song,
+    Microphone,
+    Camera,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Slider {
     Sound,
     Brightness,
+    /// The place in a previewed song or video.
+    Time,
 }
 
 /// Things that can be turned on and off in the settings menu.
@@ -111,6 +151,7 @@ pub enum Setting {
     AltTab,
     WindowsE,
     Preview,
+    ReplaceExplorer,
 }
 
 /// A name being typed. The old one starts out selected, so typing replaces it.
@@ -157,6 +198,21 @@ pub enum Look {
         on: bool,
     },
     Slider(&'static str, f32),
+    /// Something that is on or off, with a switch at its end.
+    Toggle(String, bool),
+    /// The same as `Switch`, while the quick settings are being changed.
+    Movable {
+        symbol: &'static str,
+        name: &'static str,
+        used: bool,
+        held: bool,
+    },
+    /// The round sign on a movable part: plus or minus.
+    Badge(bool),
+    /// How far a song or video is.
+    Track(f32),
+    /// Where the video is; it is a window of its own.
+    Video,
     Card,
     /// A picture by its name.
     Picture(String, f32),
@@ -353,7 +409,10 @@ pub fn menu(painter: &Painter, entries: Vec<Entry>) -> Content {
 
 impl Content {
     pub fn hit(&self, x: f32, y: f32) -> Option<usize> {
-        self.parts.iter().position(|p| p.action.is_some() && p.rect.contains(x, y))
+        let at = |p: &Part| p.action.is_some() && p.rect.contains(x, y);
+        // The small signs lie on top of the part they belong to.
+        let sign = self.parts.iter().position(|p| matches!(p.look, Look::Badge(_)) && at(p));
+        sign.or_else(|| self.parts.iter().position(at))
     }
 
     /// The next part for an arrow key: `(1, 0)` is right, `(0, -1)` is up.
@@ -529,6 +588,56 @@ impl Content {
                     c.fill(done, 11.0, rgb(0x5aa9ff, 1.0));
                     c.fill(Rect::new(done.right() - 9.0, r.y + 9.0, 4.0, r.h - 18.0), 2.0, white(0.95));
                     c.symbol(symbol, Rect::new(r.x + 11.0, r.center_y() - 10.0, 20.0, 20.0), 24.0, rgb(0x07121f, 1.0), 2.0);
+                }
+                Look::Toggle(text, on) => {
+                    if hot {
+                        c.fill(r, 9.0, white(0.08));
+                    }
+                    c.text(text, Rect::new(r.x + 10.0, r.y, r.w - 70.0, r.h), ROW_FONT, TEXT);
+                    let track = Rect::new(r.right() - 52.0, r.center_y() - 11.0, 42.0, 22.0);
+                    c.fill(track, 11.0, if *on { rgb(0x5aa9ff, 1.0) } else { white(0.18) });
+                    let x = if *on { track.right() - 19.0 } else { track.x + 3.0 };
+                    c.fill(Rect::new(x, track.y + 3.0, 16.0, 16.0), 8.0, white(1.0));
+                }
+                Look::Movable { symbol, name, used, held } => {
+                    c.fill(
+                        r,
+                        12.0,
+                        white(if *held {
+                            0.26
+                        } else if hot {
+                            0.16
+                        } else if *used {
+                            0.1
+                        } else {
+                            0.05
+                        }),
+                    );
+                    let sign = Rect::new(r.x + 14.0, r.center_y() - 10.0, 20.0, 20.0);
+                    c.symbol(symbol, sign, 24.0, if *used { TEXT } else { TEXT_SOFT }, 2.0);
+                    let text = Rect::new(r.x + 44.0, r.y, r.w - 80.0, r.h);
+                    c.text(name, text, font(14.0, 600, Align::Left), if *used { TEXT } else { TEXT_SOFT });
+                }
+                Look::Badge(plus) => {
+                    let disc = r.inset(5.0);
+                    let color = if *plus { rgb(0x5aa9ff, 1.0) } else { white(if hot { 0.4 } else { 0.22 }) };
+                    c.fill(disc, disc.w / 2.0, color);
+                    let ink = if *plus { rgb(0x07121f, 1.0) } else { TEXT };
+                    c.symbol(if *plus { symbols::PLUS } else { "M6 12h12" }, disc.inset(3.5), 24.0, ink, 3.2);
+                }
+                Look::Track(value) => {
+                    let line = Rect::new(r.x, r.center_y() - 2.5, r.w, 5.0);
+                    c.fill(line, 2.5, white(0.2));
+                    let done = line.w * value.clamp(0.0, 1.0);
+                    c.fill(Rect { w: done.max(5.0), ..line }, 2.5, ACCENT);
+                    let side = if hot { 15.0 } else { 12.0 };
+                    c.fill(Rect::new(r.x + done - side / 2.0, r.center_y() - side / 2.0, side, side), side / 2.0, white(1.0));
+                }
+                Look::Video => {
+                    c.fill(r, 6.0, rgb(0, 1.0));
+                    if let Some(still) = (drawer.pictures)("preview") {
+                        c.picture_inside(&still, r, 6.0);
+                    }
                 }
                 Look::Card => c.fill(r, 12.0, white(if hot { 0.14 } else { 0.08 })),
                 Look::Picture(name, radius) => match (drawer.pictures)(name) {

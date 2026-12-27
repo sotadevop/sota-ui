@@ -14,7 +14,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::*;
 
 /// The colours of the list, as Windows wants them: blue, green, red.
-const BACK: COLORREF = COLORREF(0x0028_1c17);
+pub const BACK: COLORREF = COLORREF(0x0028_1c17);
 const TEXT: COLORREF = COLORREF(0x00fa_f4f1);
 const TEXT_SOFT: COLORREF = COLORREF(0x00d2_c5b8);
 
@@ -206,42 +206,56 @@ impl Tab {
 
     /// Selects a file and lets the user type a new name for it.
     pub fn rename(&self, path: &std::path::Path) -> Option<()> {
+        self.pick(path, SVSI_EDIT.0)
+    }
+
+    fn pick(&self, path: &std::path::Path, more: i32) -> Option<()> {
         let wide = win::wide(path.to_str()?);
         unsafe {
             let item: IShellItem = SHCreateItemFromParsingName(PCWSTR(wide.as_ptr()), None).ok()?;
             let list = SHGetIDListFromObject(&item).ok()?;
             let view: Result<IShellView> = self.browser.GetCurrentView();
-            let how = SVSI_SELECT.0 | SVSI_DESELECTOTHERS.0 | SVSI_ENSUREVISIBLE.0 | SVSI_FOCUSED.0 | SVSI_EDIT.0;
+            let how = SVSI_SELECT.0 | SVSI_DESELECTOTHERS.0 | SVSI_ENSUREVISIBLE.0 | SVSI_FOCUSED.0 | more;
             let done = view.and_then(|v| v.SelectItem(ILFindLastID(list), how as u32));
             CoTaskMemFree(Some(list as _));
             done.ok()
         }
     }
 
-    /// Dark colours for the list. Windows' own explorer does it with the same theme names.
+    /// Dark colours for the list. The colours come last, because a new theme brings its own.
     pub fn darken(&self) {
         unsafe {
+            let _ = EnumChildWindows(Some(self.frame), Some(dark_window), LPARAM(0));
             if let Ok(looks) = self.browser.GetCurrentView::<IVisualProperties>() {
-                let _ = looks.SetTheme(w!("DarkMode_Explorer"), PCWSTR::null());
                 let _ = looks.SetColor(VPCF_BACKGROUND, BACK);
                 let _ = looks.SetColor(VPCF_TEXT, TEXT);
                 let _ = looks.SetColor(VPCF_SUBTEXT, TEXT_SOFT);
                 let _ = looks.SetColor(VPCF_SORTCOLUMN, BACK);
             }
-            let _ = EnumChildWindows(Some(self.frame), Some(dark_window), LPARAM(0));
         }
+    }
+
+    /// Selects a file, without a name field.
+    pub fn select(&self, path: &std::path::Path) -> bool {
+        self.pick(path, 0).is_some()
     }
 }
 
 unsafe extern "system" fn dark_window(hwnd: HWND, _: LPARAM) -> BOOL {
-    let theme = match win::class_name(hwnd).as_str() {
-        "SysHeader32" => w!("DarkMode_ItemsView"),
-        "Edit" => w!("DarkMode_CFD"),
-        _ => w!("DarkMode_Explorer"),
-    };
+    let class = win::class_name(hwnd);
     unsafe {
         allow_dark(hwnd);
-        let _ = SetWindowTheme(hwnd, theme, PCWSTR::null());
+        match class.as_str() {
+            "SysHeader32" => _ = SetWindowTheme(hwnd, w!("DarkMode_ItemsView"), PCWSTR::null()),
+            "ScrollBar" | "SysTreeView32" => _ = SetWindowTheme(hwnd, w!("DarkMode_Explorer"), PCWSTR::null()),
+            "Edit" => _ = SetWindowTheme(hwnd, w!("DarkMode_CFD"), PCWSTR::null()),
+            // The list itself keeps its theme: with another name it loses the look of selected
+            // files. Being allowed to be dark, it picks the dark version of its own theme.
+            "DirectUIHWND" | "SHELLDLL_DefView" | "CtrlNotifySink" => {
+                SendMessageW(hwnd, WM_THEMECHANGED, None, None);
+            }
+            _ => {}
+        }
     }
     true.into()
 }

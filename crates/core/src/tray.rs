@@ -64,7 +64,7 @@ pub fn read(data: &[u8]) -> Option<Order> {
     let has = |flag: u32| number(12).is_some_and(|f| f & flag != 0);
     let guid = if has(0x20) { data.get(936..952).and_then(|g| g.try_into().ok()) } else { None };
     let tip = || {
-        let letters = data.get(24..280)?.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]]));
+        let letters = data.get(24..280)?.as_chunks().0.iter().map(|c| u16::from_le_bytes(*c));
         Some(String::from_utf16_lossy(&letters.take_while(|c| *c != 0).collect::<Vec<_>>()))
     };
     Some(Order {

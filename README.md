@@ -10,7 +10,8 @@ is always one click away. sotaUI does not replace anything permanently.
 
 - **Dark glass taskbar** that floats above the edge of the screen, with big colourful icons. It hides itself: move the
   mouse to the bottom edge to bring it back. Right-click the clock to keep it in view.
-- **Two layouts:** one centred bar, or two pieces side by side. Right-click an empty spot or the clock to switch.
+- **Your own bar:** one centred bar or two pieces side by side, and you choose what it shows: network, sound, battery,
+  time, seconds, date, what is playing and more. Right-click the clock, then **Customize the bar...**.
 - **App groups:** drag one icon onto another to make a group, drag more in, click it to open. Right-click a group to
   choose its icon: its apps in a small grid, a symbol with a background colour, or a picture.
 - **Start and search:** the sota logo or the Windows key opens Start, Ctrl + Space the search bar. Both find apps,
@@ -18,12 +19,15 @@ is always one click away. sotaUI does not replace anything permanently.
 - **Window switcher** on Alt + Tab.
 - **Live items:** what is playing (click to pause, right-click for the next song), a running timer, and a sign when an
   app uses the microphone or the camera.
-- **Quick settings** with sound, brightness, network and the icons of background apps.
-- **Calendar** with a timer and your notifications.
-- **File preview:** select a file and press Space. Shows pictures, text and the pages of a PDF, and follows the arrow
-  keys. Files that are only in the cloud are not downloaded for it.
-- **File explorer** with tabs, search and a sidebar, on Windows key + E. The list of files is the one from Windows, so
-  right-click menus, copying and dragging work as usual.
+- **Quick settings** that you put together yourself: click **Edit** to add, remove and drag things around. There are
+  switches, sliders, what is playing, and the icons of background apps.
+- **Calendar** with a timer and all your notifications. Click one to open its app.
+- **File preview:** select a file and press Space. Plays videos and music, and shows pictures, text and the
+  pages of a PDF. It follows the arrow keys, can fill the screen, and moves when you drag its top. Files that are only
+  in the cloud are not downloaded for it.
+- **File explorer** with tabs, search and a sidebar. It takes the place of the one from Windows: folders that other
+  programs open appear in it too. The list of files is the one from Windows, so right-click menus, copying and dragging
+  work as usual. Nothing in Windows is changed for this, and **Keys...** has a switch to get the old one back.
 - **Your own keys:** every key above can be switched off or changed. Right-click the clock, then **Keys...**.
 
 ## Install
@@ -45,8 +49,8 @@ switched it on, uninstall it in SotaHub or delete the exe, and delete the settin
 - Only on the main screen.
 - Explorer cannot be switched off completely, because Store apps, the Settings app and notifications need it.
 - Night light and Focus only open the page in Windows Settings: Windows has no official way to switch them.
-- No video in the file preview.
-- The keys do not work while a program that runs as administrator is in front.
+- The preview plays what Windows itself can play. It has no trimming, and no preview of Word or Excel files.
+- While a program that runs as administrator is in front, only Alt + Tab and the search work.
 - No red number badges on apps, and no support for screen readers yet.
 - The exe is not signed, so Windows may warn before the first start.
 

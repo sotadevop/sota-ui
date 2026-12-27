@@ -4,7 +4,8 @@
 //! Windows only lets a program react to these with a keyboard hook. The hook sees every key, so
 //! this file is kept small and easy to check: nothing is stored or passed on except which of the
 //! few actions below was asked for. It runs on its own thread, so typing never waits for sotaUI.
-//! In windows of programs run as administrator Windows does not call it at all.
+//! In windows of programs run as administrator Windows does not call it at all; there `switch.rs`
+//! gets Alt+Tab as a hotkey.
 
 use crate::layer::WM_KEYS;
 use crate::win;
@@ -37,6 +38,8 @@ static WANTED: AtomicU32 = AtomicU32::new(0);
 static HOST: AtomicIsize = AtomicIsize::new(0);
 /// While a preview is open, Escape closes it.
 pub static PREVIEW_OPEN: AtomicBool = AtomicBool::new(false);
+/// The window switcher is open, or about to be.
+pub static SWITCHING: AtomicBool = AtomicBool::new(false);
 
 /// Marks key presses that sotaUI makes itself.
 const OURS: usize = 0x736f7461;
@@ -75,7 +78,7 @@ fn tell(what: usize) {
     }
 }
 
-fn is_down(key: VIRTUAL_KEY) -> bool {
+pub fn is_down(key: VIRTUAL_KEY) -> bool {
     unsafe { GetAsyncKeyState(key.0 as i32) < 0 }
 }
 
@@ -102,7 +105,6 @@ thread_local! {
     static LAST: Cell<VIRTUAL_KEY> = const { Cell::new(VIRTUAL_KEY(0)) };
     /// The Windows key is down and nothing else was pressed since.
     static ALONE: Cell<bool> = const { Cell::new(false) };
-    static SWITCHING: Cell<bool> = const { Cell::new(false) };
     /// When a letter was typed last.
     static TYPED: Cell<Option<Instant>> = const { Cell::new(None) };
 }
@@ -134,10 +136,10 @@ fn taken(key: VIRTUAL_KEY, down: bool, alt: bool) -> bool {
         ALONE.set(false);
     }
 
-    if SWITCHING.get() {
+    if SWITCHING.load(Relaxed) {
         if !down {
             if [VK_LMENU, VK_RMENU, VK_MENU].contains(&key) {
-                SWITCHING.set(false);
+                SWITCHING.store(false, Relaxed);
                 tell(SWITCH_DONE);
             }
             return key == VK_TAB;
@@ -149,7 +151,7 @@ fn taken(key: VIRTUAL_KEY, down: bool, alt: bool) -> bool {
             VK_DOWN => SWITCH_DOWN,
             VK_UP => SWITCH_UP,
             VK_ESCAPE => {
-                SWITCHING.set(false);
+                SWITCHING.store(false, Relaxed);
                 SWITCH_CANCEL
             }
             _ => return false,
@@ -161,7 +163,7 @@ fn taken(key: VIRTUAL_KEY, down: bool, alt: bool) -> bool {
         return false;
     }
     if key == VK_TAB && alt && wanted & ALT_TAB != 0 && !is_down(VK_CONTROL) {
-        SWITCHING.set(true);
+        SWITCHING.store(true, Relaxed);
         press(&[(NOTHING, true), (NOTHING, false)]);
         tell(if is_down(VK_SHIFT) { SWITCH_BACK } else { SWITCH_NEXT });
         return true;

@@ -32,6 +32,7 @@ pub const WM_TRAY: u32 = WM_APP + 10;
 pub const WM_NOTICES: u32 = WM_APP + 11;
 pub const WM_PREVIEW: u32 = WM_APP + 12;
 pub const WM_IN_USE: u32 = WM_APP + 13;
+pub const WM_MEDIA: u32 = WM_APP + 14;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Message {
@@ -69,7 +70,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, id: u32, w: WPARAM, l: LPARAM) -
         WM_CLOSE | WM_MOUSEMOVE | WM_MOUSELEAVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP | WM_MOUSEWHEEL
         | WM_CAPTURECHANGED | WM_KEYDOWN | WM_CHAR | WM_ACTIVATE | WM_TIMER | WM_DROPFILES | WM_DISPLAYCHANGE
         | WM_SETTINGCHANGE | WM_POWERBROADCAST | WM_ICONS | WM_SONG | WM_APPBAR | WM_STATUS | WM_TASKS | WM_FOUND
-        | WM_CONTROLS | WM_KEYS | WM_THUMBS | WM_TRAY | WM_NOTICES | WM_PREVIEW | WM_IN_USE | WM_HOTKEY => {
+        | WM_CONTROLS | WM_KEYS | WM_THUMBS | WM_TRAY | WM_NOTICES | WM_PREVIEW | WM_IN_USE | WM_MEDIA | WM_HOTKEY => {
             push(Message { hwnd, id, w: w.0, l: l.0 });
             if id == WM_CLOSE {
                 return LRESULT(0);
