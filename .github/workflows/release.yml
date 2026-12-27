@@ -39,14 +39,16 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -yq gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64
-          rustup toolchain install stable --profile minimal --target x86_64-pc-windows-gnu --no-self-update
-          rustup default stable
+          rustup toolchain install --no-self-update # the version in rust-toolchain.toml
 
       - name: Test
         run: cargo test --locked -p sotaui-core
 
       - name: Build
         run: cargo build --locked --release -p sotaui --target x86_64-pc-windows-gnu
+
+      - name: Check that Windows can load it
+        run: .github/check-exe.sh target/x86_64-pc-windows-gnu/release/sotaui.exe
 
       # Fails if the release already exists, so a version can't be published twice by accident.
       - name: Create release

@@ -74,11 +74,27 @@ mod app {
             _ => {}
         }
 
+        std::panic::set_hook(Box::new(|info| {
+            // The normal taskbar first, the explanation second.
+            explorer::restore();
+            report(&info.to_string());
+        }));
+
         // Only one sotaUI at a time. The name stays reserved until the process ends.
         let _only = unsafe { CreateMutexW(None, true, w!("Local\\sotaUI-is-running")) };
         if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
             return Ok(());
         }
+        let result = start();
+        // Also after an error: the Windows taskbar must come back.
+        explorer::restore();
+        if let Err(problem) = &result {
+            report(&problem.to_string());
+        }
+        result
+    }
+
+    fn start() -> Result<()> {
         unsafe {
             CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE).ok()?;
         }
@@ -86,10 +102,18 @@ mod app {
         let host = layer::host()?;
         explorer::start_guard();
         watch_windows(host);
-        let result = run(host);
-        // Also after an error: the Windows taskbar must come back.
-        explorer::restore();
-        result
+        run(host)
+    }
+
+    /// Says what went wrong, instead of just disappearing.
+    fn report(problem: &str) {
+        let version = env!("CARGO_PKG_VERSION");
+        let text = format!("sotaUI had to stop. The Windows taskbar is back.\n\n{problem}\n\nVersion {version}");
+        // On a thread of its own: the message box would otherwise run sotaUI's windows again.
+        let _ = std::thread::spawn(move || unsafe {
+            MessageBoxW(None, PCWSTR(crate::win::wide(&text).as_ptr()), w!("sotaUI"), MB_ICONERROR | MB_SETFOREGROUND);
+        })
+        .join();
     }
 
     fn quit_running() {

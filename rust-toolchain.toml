@@ -1,0 +1,8 @@
+# The exact Rust version, so that GitHub builds the same exe that was tried out before.
+# Rust 1.101.0 makes an exe for windows-gnu that crashes as soon as it starts on a real Windows
+# (.github/check-exe.sh finds that). Try a new version on a real Windows before changing this.
+[toolchain]
+channel = "1.100.1"
+profile = "minimal"
+components = ["clippy", "rustfmt"]
+targets = ["x86_64-pc-windows-gnu"]
