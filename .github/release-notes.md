@@ -1,11 +1,14 @@
-First test version of the sotaUI taskbar.
+sotaUI is now more than a taskbar.
 
-- Dark glass taskbar in two layouts: one centred bar, or two pieces side by side. Right-click the clock to switch.
-- App groups: drag one icon onto another. Right-click a group to choose its icon.
-- Now playing, clock, network, sound and battery.
+- The taskbar hides itself, and windows use the whole screen. Move the mouse to the bottom edge to bring it back.
+- Our own Start, calendar with a timer and notifications, and quick settings with the icons of background apps.
+- Search bar on **Ctrl + Space**. Right-click the clock, then **Keys...** to change the keys.
+- Window switcher on Alt + Tab.
+- Groups: the small grid of its apps, or a symbol with a background colour of your choice.
+- File preview: select a file and press Space.
+- File explorer with tabs, search and a sidebar, on Windows key + E.
+- A sign on the bar when an app uses the microphone or the camera.
 
 The normal Windows taskbar is hidden while sotaUI runs and comes back when it closes: right-click the clock, then **Close sotaUI**. Turn off Windhawk taskbar mods first.
 
-The exe is not signed, so Windows may warn before the first start. It has been started on a real Windows 11 laptop. Groups and dragging have only been tried in a Windows stand-in (Wine) so far.
-
-Beta 1 crashed as soon as it was opened. That is fixed.
+The exe is not signed, so Windows may warn before the first start.

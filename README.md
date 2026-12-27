@@ -1,30 +1,36 @@
 # sotaUI
 
-A modern, lightweight shell for Windows 11, built from the ground up in Rust. It starts with the taskbar and grows into
-a full replacement for the parts of Windows that Explorer draws today.
+A modern, lightweight look for Windows 11, built from the ground up in Rust: taskbar, Start, search, window switcher,
+quick settings, calendar, file previews and a file explorer.
 
-**Status: early test version (0.1).** The taskbar works next to Explorer, which stays in the background, so the normal
-taskbar is always one click away. sotaUI does not replace anything permanently.
+**Status: test version (0.2).** Explorer stays in the background and its taskbar is only hidden, so the normal Windows
+is always one click away. sotaUI does not replace anything permanently.
 
 ## What it does
 
-- **Dark glass taskbar** that floats above the edge of the screen, with big colourful icons.
+- **Dark glass taskbar** that floats above the edge of the screen, with big colourful icons. It hides itself: move the
+  mouse to the bottom edge to bring it back. Right-click the clock to keep it in view.
 - **Two layouts:** one centred bar, or two pieces side by side. Right-click an empty spot or the clock to switch.
 - **App groups:** drag one icon onto another to make a group, drag more in, click it to open. Right-click a group to
-  choose its icon: its apps, a symbol with a colour, or a picture.
-- **Now playing:** title, artist and cover of what is playing in Spotify, a browser and so on. Click to pause,
-  right-click for the next song.
-- **Windows and pinned apps:** click to open, switch or minimize, middle-click for a new window. Your Windows taskbar
-  pins are copied over on the first start (Store apps have to be added by hand: open them, right-click, "Keep in
-  taskbar").
-- **Files too:** drag a program, shortcut or file from the desktop onto the bar to pin it.
-- **Clock, network, sound and battery.** The mouse wheel over the sound symbol changes the volume.
+  choose its icon: its apps in a small grid, a symbol with a background colour, or a picture.
+- **Start and search:** the sota logo or the Windows key opens Start, Ctrl + Space the search bar. Both find apps,
+  files and settings.
+- **Window switcher** on Alt + Tab.
+- **Live items:** what is playing (click to pause, right-click for the next song), a running timer, and a sign when an
+  app uses the microphone or the camera.
+- **Quick settings** with sound, brightness, network and the icons of background apps.
+- **Calendar** with a timer and your notifications.
+- **File preview:** select a file and press Space. Shows pictures, text and the pages of a PDF, and follows the arrow
+  keys. Files that are only in the cloud are not downloaded for it.
+- **File explorer** with tabs, search and a sidebar, on Windows key + E. The list of files is the one from Windows, so
+  right-click menus, copying and dragging work as usual.
+- **Your own keys:** every key above can be switched off or changed. Right-click the clock, then **Keys...**.
 
 ## Install
 
 Install it with SotaHub, which also updates it. While there are only test versions, choose **Newest beta** for sotaUI
 there. SotaHub puts it in `%LOCALAPPDATA%\Programs\sotaUI`, and no administrator rights are needed. An update closes
-sotaUI, so open it again afterwards. It also runs from any other folder: it is one exe.
+sotaUI; if it does not come back by itself, open it again. It also runs from any other folder: it is one exe.
 
 ## The safety net
 
@@ -37,19 +43,19 @@ switched it on, uninstall it in SotaHub or delete the exe, and delete the settin
 ## Not there yet
 
 - Only on the main screen.
-- The Start button, search, quick settings and calendar open the ones from Windows.
-- Icons of background apps (the "hidden icons" arrow) are only on the Windows taskbar. Right-click the clock, then
-  **Show the Windows taskbar** to reach them.
-- No red number badges on apps.
-- No support for screen readers yet.
+- Explorer cannot be switched off completely, because Store apps, the Settings app and notifications need it.
+- Night light and Focus only open the page in Windows Settings: Windows has no official way to switch them.
+- No video in the file preview.
+- The keys do not work while a program that runs as administrator is in front.
+- No red number badges on apps, and no support for screen readers yet.
 - The exe is not signed, so Windows may warn before the first start.
 
 ## How it is built
 
 | Part | What is in it |
 |---|---|
-| `crates/core` | Everything that does not need Windows: settings, layout, drag rules, glass, icon clean-up. Tested on any computer. |
-| `crates/shell` | The app itself: windows, drawing (Direct2D), Explorer, media, sound. |
+| `crates/core` | Everything that does not need Windows: settings, layout, drag rules, search, glass, icon clean-up. Tested on any computer. |
+| `crates/shell` | The app itself: windows, drawing (Direct2D), file explorer, previews, media, sound. |
 
 It draws with the processor into small bitmaps instead of keeping a graphics card connection open, because the bar is
 small and that connection often costs more memory than the whole app. When nothing changes, nothing is drawn.
