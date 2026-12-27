@@ -1,0 +1,61 @@
+# Builds sotaUI.exe and publishes it as a GitHub release. SotaHub offers it from there.
+# It only runs when started by hand (Actions > Release > Run workflow), to save build minutes.
+# It builds on Linux, because Windows machines use up the minutes faster.
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      kind:
+        description: 'Beta for trying out, stable for a finished version'
+        type: choice
+        options: [beta, stable]
+        default: beta
+
+permissions:
+  contents: write # needed to create the tag and the release; nothing else
+
+concurrency: release
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Work out the version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KIND: ${{ inputs.kind }}
+        run: |
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name' > "$RUNNER_TEMP/tags"
+          tag=$(.github/next-tag.sh "$KIND" < "$RUNNER_TEMP/tags")
+          echo "TAG=$tag" >> "$GITHUB_ENV"
+          if [ "$KIND" = beta ]; then echo "PRERELEASE=--prerelease" >> "$GITHUB_ENV"; fi
+
+      - name: Install the build tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64
+          rustup toolchain install stable --profile minimal --target x86_64-pc-windows-gnu --no-self-update
+          rustup default stable
+
+      - name: Test
+        run: cargo test --locked -p sotaui-core
+
+      - name: Build
+        run: cargo build --locked --release -p sotaui --target x86_64-pc-windows-gnu
+
+      # Fails if the release already exists, so a version can't be published twice by accident.
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp target/x86_64-pc-windows-gnu/release/sotaui.exe sotaUI.exe
+          sha256sum sotaUI.exe > SHA256SUMS.txt
+          gh release create "$TAG" sotaUI.exe SHA256SUMS.txt \
+            --target "$GITHUB_SHA" \
+            --title "sotaUI ${TAG#v}" ${PRERELEASE:-} \
+            --notes-file .github/release-notes.md
