@@ -66,6 +66,17 @@ pub fn activate(hwnd: HWND) {
         if IsIconic(hwnd).as_bool() {
             let _ = ShowWindowAsync(hwnd, SW_RESTORE);
         }
+        bring_forward(hwnd);
+    }
+}
+
+/// Gives a window the keyboard. Windows only allows that to the program the user touched last,
+/// and a press seen by `keys.rs` does not count as that. An empty mouse event of our own does.
+pub fn bring_forward(hwnd: HWND) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::*;
+    let nothing = INPUT { r#type: INPUT_MOUSE, ..Default::default() };
+    unsafe {
+        SendInput(&[nothing], size_of::<INPUT>() as i32);
         let _ = SetForegroundWindow(hwnd);
     }
 }

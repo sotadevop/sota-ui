@@ -24,6 +24,10 @@ pub const WM_SONG: u32 = WM_APP + 2;
 pub const WM_APPBAR: u32 = WM_APP + 3;
 pub const WM_STATUS: u32 = WM_APP + 4;
 pub const WM_TASKS: u32 = WM_APP + 5;
+pub const WM_FOUND: u32 = WM_APP + 6;
+pub const WM_CONTROLS: u32 = WM_APP + 7;
+pub const WM_KEYS: u32 = WM_APP + 8;
+pub const WM_THUMBS: u32 = WM_APP + 9;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Message {
@@ -60,7 +64,8 @@ unsafe extern "system" fn procedure(hwnd: HWND, id: u32, w: WPARAM, l: LPARAM) -
         // Closing is decided by the main loop.
         WM_CLOSE | WM_MOUSEMOVE | WM_MOUSELEAVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP | WM_MOUSEWHEEL
         | WM_CAPTURECHANGED | WM_KEYDOWN | WM_CHAR | WM_ACTIVATE | WM_TIMER | WM_DROPFILES | WM_DISPLAYCHANGE
-        | WM_SETTINGCHANGE | WM_POWERBROADCAST | WM_ICONS | WM_SONG | WM_APPBAR | WM_STATUS | WM_TASKS => {
+        | WM_SETTINGCHANGE | WM_POWERBROADCAST | WM_ICONS | WM_SONG | WM_APPBAR | WM_STATUS | WM_TASKS | WM_FOUND
+        | WM_CONTROLS | WM_KEYS | WM_THUMBS | WM_HOTKEY => {
             push(Message { hwnd, id, w: w.0, l: l.0 });
             if id == WM_CLOSE {
                 return LRESULT(0);

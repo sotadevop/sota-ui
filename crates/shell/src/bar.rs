@@ -3,6 +3,7 @@
 use crate::paint::*;
 use crate::status::{Network, Status};
 use sotaui_core::config::{App, Group, GroupIcon, Item};
+use sotaui_core::glyphs;
 use sotaui_core::layout::*;
 use sotaui_core::symbols;
 use std::collections::HashMap;
@@ -49,11 +50,17 @@ pub struct Bar {
     pub hover: Option<sotaui_core::layout::Part>,
 }
 
+/// What a live item shows.
+pub enum LiveView<'a> {
+    Song(&'a crate::media::Song, Option<&'a Picture>),
+    Small { symbol: &'static str, text: String, color: Color },
+}
+
 /// Everything needed to draw the bar once.
 pub struct Scene<'a> {
     pub slots: &'a [Slot],
     pub status: &'a Status,
-    pub song: Option<(&'a crate::media::Song, Option<&'a Picture>)>,
+    pub live: Vec<LiveView<'a>>,
     pub start: Option<&'a Picture>,
     pub wallpaper: Option<&'a Picture>,
     /// The part of the screen a piece covers, from 0 to 1.
@@ -98,9 +105,9 @@ impl Bar {
                 | ease(&mut m.lift, lift, dt, 0.005)
                 | ease(&mut m.mark, mark, dt, 0.1);
         }
-        for (key, part) in [("#start", Part::Start), ("#search", Part::Search)] {
-            let m = self.motion.entry(key.into()).or_insert(Motion { x: 0.0, size: 1.0, lift: 0.0, mark: 0.0 });
-            moving |= ease(&mut m.lift, if self.hover == Some(part) { 1.0 } else { 0.0 }, dt, 0.005);
+        {
+            let m = self.motion.entry("#start".into()).or_insert(Motion { x: 0.0, size: 1.0, lift: 0.0, mark: 0.0 });
+            moving |= ease(&mut m.lift, if self.hover == Some(Part::Start) { 1.0 } else { 0.0 }, dt, 0.005);
         }
         moving
     }
@@ -124,10 +131,6 @@ impl Bar {
             if let Some(logo) = scene.start {
                 c.picture(logo, l.start.inset(START_INSET * k), 0.0, 1.0);
             }
-        });
-        self.raised(c, l.search, self.lift("#search"), 1.0, || {
-            c.fill(l.search, TILE_RADIUS * k, white(0.13));
-            c.symbol(symbols::SEARCH, l.search.inset(14.0 * k), 24.0, TEXT, 2.0);
         });
 
         for (i, slot) in scene.slots.iter().enumerate() {
@@ -158,12 +161,21 @@ impl Bar {
         if let Some(at) = scene.insert_at {
             let x = match l.items.get(at) {
                 Some(r) => r.x - GAP / 2.0 * k,
-                None => l.items.last().map_or(l.search.right() + GAP * k, |r| r.right() + GAP / 2.0 * k),
+                None => l.items.last().map_or(l.start.right() + GAP * k, |r| r.right() + GAP / 2.0 * k),
             };
             c.fill(Rect::new(x - 2.0 * k, 12.0 * k, 4.0 * k, 52.0 * k), 2.0 * k, ACCENT);
         }
-        if let (Some(r), Some((song, art))) = (l.live, scene.song) {
-            self.paint_song(c, r, k, song, art);
+        for (i, (r, view)) in l.live.iter().zip(&scene.live).enumerate() {
+            let hot = self.hover == Some(Part::Live(i));
+            match view {
+                LiveView::Song(song, art) => self.paint_song(c, *r, k, song, *art, hot),
+                LiveView::Small { symbol, text, color } => {
+                    c.fill(*r, TILE_RADIUS * k, white(if hot { 0.16 } else { 0.1 }));
+                    c.symbol(symbol, Rect::new(r.x + 13.0 * k, r.center_y() - 12.0 * k, 24.0 * k, 24.0 * k), 24.0, *color, 2.0);
+                    let words = Rect::new(r.x + 45.0 * k, r.y, r.w - 51.0 * k, r.h);
+                    c.text(text, words, font(15.0 * k, 600, Align::Left), TEXT);
+                }
+            }
         }
         self.paint_status(c, l, k, scene.status);
     }
@@ -173,8 +185,7 @@ impl Bar {
         c.lifted(r, size * (1.0 + 0.08 * lift), 5.0 * lift * self.layout.scale, paint);
     }
 
-    fn paint_song(&self, c: &Canvas, r: Rect, k: f32, song: &crate::media::Song, art: Option<&Picture>) {
-        let hot = self.hover == Some(Part::Live);
+    fn paint_song(&self, c: &Canvas, r: Rect, k: f32, song: &crate::media::Song, art: Option<&Picture>, hot: bool) {
         c.fill(r, TILE_RADIUS * k, white(if hot { 0.16 } else { 0.1 }));
         let cover = Rect::new(r.x + 8.0 * k, r.y + 8.0 * k, 40.0 * k, 40.0 * k);
         match art {
@@ -262,7 +273,13 @@ fn paint_group(c: &Canvas, scene: &Scene, group: &Group, r: Rect) {
             let (top, bottom) = symbols::group_color(color);
             c.fill_gradient(r, radius, rgb(top, 1.0), rgb(bottom, 1.0));
             c.edge_light(r, radius, 0.45, 0.1);
-            c.symbol(symbols::group_symbol(symbol), r.inset(11.0 * k), 24.0, white(1.0), 1.8);
+            match glyphs::read(symbol) {
+                Some(glyph) => {
+                    let icons = Font { face: Face::Icons, ..font(30.0 * k, 400, Align::Center) };
+                    c.text(&glyph.to_string(), r, icons, white(1.0));
+                }
+                None => c.symbol(symbols::group_symbol(symbol), r.inset(11.0 * k), 24.0, white(1.0), 1.8),
+            }
         }
         GroupIcon::Picture { path } => match (scene.group_picture)(path) {
             Some(picture) => c.picture(&picture, r, radius, 1.0),

@@ -1,22 +1,25 @@
 //! The running taskbar: keeps track of windows, icons and the mouse, and reacts to everything.
 
 use crate::apps::{self, Loader};
-use crate::bar::{Bar, START_INSET, Scene, Slot, paint_item};
+use crate::bar::{Bar, LiveView, START_INSET, Scene, Slot, paint_item};
+use crate::catalog::{Ask, Catalog, Found};
+use crate::control::{Control, Controls};
 use crate::layer::*;
 use crate::media::{Order, Player, Song};
 use crate::paint::*;
-use crate::panel::{self, Action, Content, Entry, IconTab};
+use crate::panel::{self, Action, Content, Drawer, Entry, IconTab, Setting, Slider};
 use crate::status::{self, Status};
 use crate::win::{self, Screen};
-use crate::{autostart, explorer, tasks};
+use crate::{autostart, explorer, keys, tasks};
 use sotaui_core::config::*;
 use sotaui_core::drag::{self, Drop};
 use sotaui_core::glass::{self, Image};
 use sotaui_core::identity::Identity;
-use sotaui_core::layout::{Layout, MARGIN, Part, Rect, TILE};
+use sotaui_core::layout::{LIVE_SMALL, LIVE_WIDTH, Layout, MARGIN, Part, Rect, TILE};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::DwmFlush;
@@ -28,10 +31,20 @@ use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::*;
 
+mod actions;
+mod hide;
+mod panels;
+mod switch;
+
 const TIMER_CLOCK: usize = 1;
 const TIMER_TASKS: usize = 2;
 const TIMER_TIP: usize = 3;
 const TIMER_PANEL: usize = 4;
+const TIMER_HIDE: usize = 5;
+const TIMER_EDGE: usize = 6;
+const TIMER_COUNT: usize = 7;
+const TIMER_SWITCH: usize = 8;
+const HOTKEY_SEARCH: i32 = 1;
 
 struct Window {
     hwnd: HWND,
@@ -40,29 +53,81 @@ struct Window {
 }
 
 /// What an open panel shows. The number is the group's place on the bar.
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 enum Shows {
     Group(usize),
     Picker(usize),
+    /// Chooses apps for a group.
+    Chooser(usize),
     /// A menu, with the part of the bar it belongs to.
     Menu(Option<Part>),
+    Start,
+    Search,
+    Quick,
+    Calendar,
+    Switcher,
+}
+
+/// Where a panel opens.
+#[derive(Clone, Copy, PartialEq)]
+enum Place {
+    /// Above this place on the bar, in design pixels.
+    Above(f32),
+    /// In the middle of the screen, a little higher.
+    Middle,
+    /// Right at the mouse.
+    Pointer,
+}
+
+/// What was typed, scrolled and chosen in a panel.
+#[derive(Clone, Default)]
+struct State {
+    text: String,
+    /// Rows that are scrolled out of view.
+    first: usize,
+    chosen: usize,
+    found: Vec<Found>,
+    show_all: bool,
+    /// Months from now, in the calendar.
+    month: i32,
+    editing: Option<panel::Naming>,
+    tab: IconTab,
 }
 
 struct Panel {
     layer: Layer,
     shadow: Shadow,
     shows: Shows,
+    state: State,
+    place: Place,
     content: Content,
     behind: Option<Picture>,
+    /// The size of the picture behind the glass, in design pixels: how far the panel can grow.
+    room: (f32, f32),
     over: Option<usize>,
-    editing: Option<panel::Naming>,
-    tab: IconTab,
+    /// The slider being dragged.
+    slide: Option<Slider>,
     opened: Instant,
     settled: bool,
     /// The window that had the keyboard before.
     before: HWND,
     x: i32,
     y: i32,
+}
+
+/// Something that happens right now and gets a place next to the clock.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Live {
+    Song,
+    Timer,
+    Microphone,
+    Camera,
+}
+
+struct Countdown {
+    end: Instant,
+    /// Set once the time is up and somebody still has to notice.
+    over: bool,
 }
 
 struct Press {
@@ -91,11 +156,29 @@ pub struct Ui {
     /// Whether a mouse button was down when `watch_clicks` last looked.
     button_down: bool,
     attention: HashSet<isize>,
+    /// Windows in the order they were used, the current one first.
+    used: Vec<isize>,
     icons: RefCell<HashMap<String, Option<Picture>>>,
     loader: Loader,
     player: Player,
     song: Option<Song>,
     art: Option<Picture>,
+    live: Vec<Live>,
+    countdown: Option<Countdown>,
+    catalog: Catalog,
+    apps: Arc<Vec<App>>,
+    recent: Vec<Found>,
+    /// Made when the quick settings open for the first time.
+    control: Option<Control>,
+    controls: Controls,
+    user: String,
+    switching: Option<switch::Switching>,
+    /// An almost invisible line at the bottom of the screen that brings the bar back.
+    edge: Layer,
+    /// 0 when the bar is on the screen, 1 when it is out of view.
+    away: f32,
+    hidden: bool,
+    last_use: Instant,
     reader: status::Reader,
     status: Status,
     wallpaper: Option<Picture>,
@@ -146,6 +229,7 @@ impl Ui {
             pinned: Vec::new(),
             windows: Vec::new(),
             active: HWND::default(),
+            used: Vec::new(),
             button_down: false,
             attention: HashSet::new(),
             icons: Default::default(),
@@ -153,6 +237,19 @@ impl Ui {
             player: Player::new(poster(host, WM_SONG)),
             song: None,
             art: None,
+            live: Vec::new(),
+            countdown: None,
+            catalog: Catalog::new(poster(host, WM_FOUND)),
+            apps: Default::default(),
+            recent: Vec::new(),
+            control: None,
+            controls: Controls::default(),
+            user: win::user_name(),
+            switching: None,
+            edge: Layer::new(Kind::Bar)?,
+            away: 0.0,
+            hidden: false,
+            last_use: Instant::now(),
             reader: status::Reader::new(host),
             status: Status::default(),
             wallpaper: None,
@@ -186,6 +283,11 @@ impl Ui {
         explorer::hide();
         ui.reserve_space();
         ui.refresh_windows();
+        keys::start(host);
+        ui.set_keys();
+        // Long enough to see where the bar goes.
+        ui.last_use = Instant::now() + Duration::from_secs(2);
+        ui.reveal();
         unsafe {
             let _ = RegisterShellHookWindow(host);
             DragAcceptFiles(ui.bar_layer.hwnd, true);
@@ -236,38 +338,16 @@ impl Ui {
         self.dirty = true;
     }
 
-    /// Keeps the strip of the screen under the bar free, so maximized windows end above it.
-    fn reserve_space(&mut self) {
-        let mut data = APPBARDATA {
-            cbSize: size_of::<APPBARDATA>() as u32,
-            hWnd: self.host,
-            uCallbackMessage: WM_APPBAR,
-            uEdge: ABE_BOTTOM,
-            rc: self.screen.full,
-            ..Default::default()
-        };
-        let height = ((self.bar.layout.height.max(1.0) + MARGIN + 8.0) * self.screen.scale).round() as i32;
-        data.rc.top = data.rc.bottom - height;
-        if self.reserved == Some(data.rc) {
-            return;
-        }
-        unsafe {
-            if self.reserved.is_none() {
-                SHAppBarMessage(ABM_NEW, &mut data);
-            }
-            self.reserved = Some(data.rc);
-            SHAppBarMessage(ABM_SETPOS, &mut data);
-        }
-    }
-
     pub fn shut_down(&mut self) {
         let mut data = APPBARDATA { cbSize: size_of::<APPBARDATA>() as u32, hWnd: self.host, ..Default::default() };
         unsafe {
             SHAppBarMessage(ABM_REMOVE, &mut data);
             let _ = DeregisterShellHookWindow(self.host);
+            let _ = UnregisterHotKey(Some(self.host), HOTKEY_SEARCH);
         }
         self.bar_layer.hide();
         self.bar_shadow.layer.hide();
+        self.edge.hide();
         explorer::restore();
     }
 
@@ -291,6 +371,10 @@ impl Ui {
         // Our own panels do not count: the app below them still looks active.
         if !self.is_ours(front) {
             self.active = front;
+            let id = front.0 as isize;
+            self.used.retain(|w| *w != id);
+            self.used.insert(0, id);
+            self.used.truncate(64);
         }
     }
 
@@ -325,9 +409,10 @@ impl Ui {
 
     /// Where the icons go. Called whenever their number, the song or the screen changes.
     fn arrange(&mut self) {
-        let live = self.song.is_some() && self.config.now_playing;
+        self.live = self.live_now();
+        let live: Vec<f32> = self.live.iter().map(|l| if *l == Live::Song { LIVE_WIDTH } else { LIVE_SMALL }).collect();
         let width = self.screen.width() as f32 / self.screen.scale;
-        self.bar.layout = Layout::new(self.config.layout, self.slots.len(), live, self.status.battery.is_some(), width);
+        self.bar.layout = Layout::new(self.config.layout, self.slots.len(), &live, self.status.battery.is_some(), width);
         let size = ((TILE - 2.0 * START_INSET) * self.bar.layout.scale * self.screen.scale).round() as u32;
         if size != self.start_size {
             self.start = apps::start_logo(size).and_then(|i| self.painter.picture(&i));
@@ -341,7 +426,9 @@ impl Ui {
 
     /// Draws an app's icon, or its first letter until the icon is loaded.
     fn paint_icon(&self, c: &Canvas, app: &App, r: Rect) {
-        let key = app.target.to_lowercase();
+        // Large icons, as in the search preview, are loaded separately.
+        let large = r.w > TILE * 1.2;
+        let key = if large { format!("large:{}", app.target.to_lowercase()) } else { app.target.to_lowercase() };
         let known = self.icons.borrow().get(&key).cloned();
         match known {
             Some(Some(icon)) => c.picture(&icon, r, 0.0, 1.0),
@@ -351,8 +438,9 @@ impl Ui {
                 c.text(&letter, r, font(r.h * 0.5, 600, Align::Center), white(1.0));
             }
             None => {
-                self.icons.borrow_mut().insert(key, None);
-                self.loader.load(&app.target, (TILE * 1.15 * self.screen.scale) as i32, false);
+                self.icons.borrow_mut().insert(key.clone(), None);
+                let size = if large { r.w } else { TILE * 1.15 };
+                self.loader.load(&key, &app.target, (size * self.screen.scale) as i32, false);
             }
         }
     }
@@ -362,15 +450,15 @@ impl Ui {
         if let Some(known) = self.icons.borrow().get(&key) {
             return known.clone();
         }
-        self.icons.borrow_mut().insert(key, None);
-        self.loader.load(path, (TILE * 1.15 * self.screen.scale) as i32, true);
+        self.icons.borrow_mut().insert(key.clone(), None);
+        self.loader.load(&key, path, (TILE * 1.15 * self.screen.scale) as i32, true);
         None
     }
 
     fn take_icons(&mut self) {
-        while let Ok((target, image)) = self.loader.done.try_recv() {
+        while let Ok((key, image)) = self.loader.done.try_recv() {
             if let Some(picture) = image.and_then(|i| self.painter.picture(&i)) {
-                self.icons.borrow_mut().insert(target.to_lowercase(), Some(picture));
+                self.icons.borrow_mut().insert(key, Some(picture));
             }
             self.dirty = true;
             if let Some(p) = &mut self.panel {
@@ -387,11 +475,12 @@ impl Ui {
         let dt = if self.moving { (now - self.last_frame).as_secs_f32().min(0.05) } else { 0.016 };
         self.last_frame = now;
         let mut more = false;
-        if self.dirty || self.moving {
+        let sliding = self.slide_bar(dt);
+        if !self.is_away() && (self.dirty || self.moving || sliding) {
             self.moving = self.bar.advance(&self.slots, dt, self.animate);
             self.dirty = false;
             self.draw_bar();
-            more |= self.moving;
+            more |= self.moving || sliding;
         }
         more |= self.draw_panel();
         more
@@ -411,7 +500,7 @@ impl Ui {
         Scene {
             slots: &self.slots,
             status: &self.status,
-            song: self.song.as_ref().map(|s| (s, self.art.as_ref())),
+            live: self.live.iter().map(|l| self.live_view(*l)).collect(),
             start: self.start.as_ref(),
             wallpaper: self.wallpaper.as_ref(),
             on_screen,
@@ -428,6 +517,7 @@ impl Ui {
             return;
         }
         let scale = self.screen.scale;
+        let down = self.way_down();
         let (sw, sh) = (self.screen.width() as f32, self.screen.height() as f32);
         let width = (self.bar.width() * scale).ceil() as i32;
         let height = (self.bar.layout.height * scale).ceil() as i32;
@@ -445,10 +535,10 @@ impl Ui {
             self.bar.paint(c, &self.scene(&on_screen, &icons, &pictures));
         });
         self.bar_layer = layer;
-        self.bar_layer.show(x, y, 1.0);
+        self.bar_layer.show(x, y + down, 1.0);
         let radius = sotaui_core::layout::BAR_RADIUS * self.bar.layout.scale;
         let first = !self.bar_shadow.layer.is_visible();
-        self.bar_shadow.show(&self.bar.pieces, radius, x, y, scale, 1.0);
+        self.bar_shadow.show(&self.bar.pieces, radius, x, y + down, scale, 1.0);
         if first {
             self.bar_shadow.layer.place_behind(&self.bar_layer);
         }
@@ -466,9 +556,12 @@ impl Ui {
         let eased = 1.0 - (1.0 - t).powi(3);
         let y = p.y + ((1.0 - eased) * 16.0 * scale) as i32;
         let icons = |c: &Canvas, a: &App, r: Rect| self.paint_icon(c, a, r);
+        let pictures = |name: &str| self.named_picture(name);
+        let drawer = Drawer { icons: &icons, pictures: &pictures };
         let (width, height) = ((p.content.width * scale).ceil() as i32, (p.content.height * scale).ceil() as i32);
         let (content, behind, over) = (&p.content, p.behind.as_ref(), p.over);
-        p.layer.paint(&self.painter, width, height, scale, |c| content.paint(c, &self.painter, behind, over, &icons));
+        let seen = p.seen();
+        p.layer.paint(&self.painter, width, height, scale, |c| content.paint(c, &self.painter, behind, seen, over, &drawer));
         p.layer.show(p.x, y, eased);
         let first = !p.shadow.layer.is_visible();
         let whole = [Rect::new(0.0, 0.0, p.content.width, p.content.height)];
@@ -483,51 +576,6 @@ impl Ui {
     }
 
     // ---------------------------------------------------------------- panels
-
-    /// Opens a panel above `anchor` (a place on the bar in design pixels), or replaces the
-    /// content of the open one if it is the same panel.
-    fn open_panel(&mut self, shows: Shows, content: Content, anchor: f32, tab: IconTab) {
-        let scale = self.screen.scale;
-        let before = match self.panel.take() {
-            Some(old) => old.before,
-            None => unsafe { GetForegroundWindow() },
-        };
-        self.hide_tip();
-        let (width, height) = ((content.width * scale).ceil() as i32, (content.height * scale).ceil() as i32);
-        let side = (12.0 * scale) as i32;
-        let x = (self.bar_left() + (anchor * scale) as i32 - width / 2)
-            .min(self.screen.full.right - width - side)
-            .max(self.screen.full.left + side);
-        let y = (self.bar_y - (14.0 * scale) as i32 - height).max(self.screen.full.top);
-        // Glass shows what is behind it: a blurred picture of the screen at this moment. Windows
-        // needs one more frame until a panel or name that was just closed is really gone.
-        let _ = unsafe { DwmFlush() };
-        let behind =
-            Surface::screenshot(x, y, width, height).and_then(|i| self.painter.picture(&glass::frost(&i, 34.0 * scale, 1.7)));
-        let (Ok(layer), Ok(shadow)) = (Layer::new(Kind::Panel), Shadow::new()) else { return };
-        let hwnd = layer.hwnd;
-        self.panel = Some(Panel {
-            layer,
-            shadow,
-            shows,
-            content,
-            behind,
-            over: None,
-            editing: None,
-            tab,
-            opened: Instant::now(),
-            settled: false,
-            before,
-            x,
-            y,
-        });
-        self.draw_panel();
-        self.button_down = mouse_down();
-        unsafe {
-            SetTimer(Some(self.host), TIMER_PANEL, 30, None);
-            let _ = SetForegroundWindow(hwnd);
-        }
-    }
 
     /// Closes the panel after a click outside of it. Windows only reports that itself while the
     /// panel has the keyboard, which it does not always get.
@@ -552,6 +600,9 @@ impl Ui {
 
     fn close_panel(&mut self, give_back_keyboard: bool) {
         self.finish_rename(true);
+        if self.panel.as_ref().is_some_and(|p| matches!(p.shows, Shows::Start | Shows::Search)) {
+            self.catalog.ask(Ask::Forget);
+        }
         if let Some(p) = self.panel.take()
             && give_back_keyboard
             && unsafe { GetForegroundWindow() } == p.layer.hwnd
@@ -578,66 +629,16 @@ impl Ui {
         let l = &self.bar.layout;
         match part {
             Some(Part::Item(i)) => l.items.get(i).map_or(l.width / 2.0, Rect::center_x),
-            Some(Part::Live) => l.live.map_or(l.width / 2.0, |r| r.center_x()),
+            Some(Part::Live(i)) => l.live.get(i).map_or(l.width / 2.0, Rect::center_x),
             Some(Part::Status | Part::Clock) => l.status.center_x(),
             Some(Part::Start) => l.start.center_x(),
-            Some(Part::Search) => l.search.center_x(),
             None => l.width / 2.0,
-        }
-    }
-
-    fn open_group(&mut self, index: usize) {
-        if let Some(g) = self.group(index) {
-            let content = panel::group(index, g, None);
-            self.open_panel(Shows::Group(index), content, self.anchor(Some(Part::Item(index))), IconTab::Apps);
-        }
-    }
-
-    fn open_picker(&mut self, index: usize, tab: Option<IconTab>) {
-        if let Some(g) = self.group(index) {
-            let tab = tab.unwrap_or(match g.icon {
-                GroupIcon::Apps => IconTab::Apps,
-                GroupIcon::Symbol { .. } => IconTab::Symbol,
-                GroupIcon::Picture { .. } => IconTab::Picture,
-            });
-            let content = panel::picker(index, g, tab);
-            self.open_panel(Shows::Picker(index), content, self.anchor(Some(Part::Item(index))), tab);
-        }
-    }
-
-    fn open_menu(&mut self, part: Option<Part>, entries: Vec<Entry>, anchor: f32) {
-        let content = panel::menu(&self.painter, entries);
-        self.open_panel(Shows::Menu(part), content, anchor, IconTab::Apps);
-    }
-
-    /// Redraws an open group or picker after something in it changed, without closing it.
-    fn update_panel(&mut self) {
-        let Some(p) = &self.panel else { return };
-        let content = match p.shows {
-            Shows::Group(i) => self.group(i).map(|g| panel::group(i, g, p.editing.as_ref())),
-            Shows::Picker(i) => self.group(i).map(|g| panel::picker(i, g, p.tab)),
-            Shows::Menu(_) => return,
-        };
-        let Some(content) = content else { return self.close_panel(true) };
-        if (content.width, content.height) != (p.content.width, p.content.height) {
-            // Another size means another place on the screen, so it opens again.
-            match p.shows.clone() {
-                Shows::Group(i) => self.open_group(i),
-                Shows::Picker(i) => {
-                    let tab = p.tab;
-                    self.open_picker(i, Some(tab));
-                }
-                Shows::Menu(_) => {}
-            }
-        } else if let Some(p) = &mut self.panel {
-            p.content = content;
-            p.settled = false;
         }
     }
 
     fn finish_rename(&mut self, keep: bool) {
         let Some(p) = &mut self.panel else { return };
-        let (Some(name), Shows::Group(i)) = (p.editing.take(), p.shows.clone()) else { return };
+        let (Some(name), Shows::Group(i)) = (p.state.editing.take(), p.shows) else { return };
         let name = name.text.trim().to_string();
         if keep
             && !name.is_empty()
@@ -651,7 +652,7 @@ impl Ui {
 
     fn item_menu(&mut self, index: usize) {
         let Some(slot) = self.slots.get(index).cloned() else { return };
-        let Item::App(app) = &slot.item else { return self.open_picker(index, None) };
+        let Item::App(app) = &slot.item else { return self.open_picker(index) };
         let mut entries = self.window_entries(&slot);
         if !entries.is_empty() {
             entries.push(Entry::Line);
@@ -663,11 +664,12 @@ impl Ui {
         } else {
             panel::row("Keep in taskbar", Action::Pin(app.clone()))
         });
+        entries.push(panel::row("Add to a group...", Action::ChooseGroup(app.clone())));
         if !slot.windows.is_empty() {
             let text = if slot.windows.len() == 1 { "Close window" } else { "Close all windows" };
             entries.push(panel::row(text, Action::CloseWindows(slot.windows.clone())));
         }
-        self.open_menu(Some(Part::Item(index)), entries, self.anchor(Some(Part::Item(index))));
+        self.open_menu(Some(Part::Item(index)), entries, Place::Above(self.anchor(Some(Part::Item(index)))));
     }
 
     fn window_entries(&self, slot: &Slot) -> Vec<Entry> {
@@ -684,163 +686,27 @@ impl Ui {
             layout("One bar", BarLayout::OneBar),
             layout("Two pieces", BarLayout::TwoPieces),
             Entry::Line,
+            Entry::Row("Hide the taskbar when not in use".into(), self.config.auto_hide, Action::Set(Setting::AutoHide)),
             Entry::Row("Show what is playing".into(), self.config.now_playing, Action::NowPlaying),
+            panel::row("Keys...", Action::Settings),
             Entry::Row("Start with Windows".into(), autostart::is_on(), Action::Autostart),
             Entry::Row("Show the Windows taskbar".into(), self.windows_taskbar, Action::WindowsTaskbar),
             Entry::Line,
             panel::row("Close sotaUI", Action::Quit),
         ];
-        self.open_menu(None, entries, x);
-    }
-
-    fn act(&mut self, action: Action) {
-        let index = match &self.panel {
-            Some(Panel { shows: Shows::Group(i) | Shows::Picker(i), .. }) => Some(*i),
-            _ => None,
-        };
-        match action {
-            Action::Launch(target) => {
-                self.close_panel(false);
-                win::open(&target);
-            }
-            Action::Rename => {
-                if let (Some(i), Some(p)) = (index, &mut self.panel)
-                    && let Some(Item::Group(g)) = self.config.items.get(i)
-                {
-                    p.editing = Some(panel::Naming { text: g.name.clone(), selected: true });
-                    self.update_panel();
-                }
-            }
-            Action::OpenGroup(i) => self.open_group(i),
-            Action::OpenPicker(i) => {
-                self.finish_rename(true);
-                self.open_picker(i, None);
-            }
-            Action::Tab(tab) => {
-                if let Some(p) = &mut self.panel {
-                    p.tab = tab;
-                }
-                if tab == IconTab::Apps {
-                    self.set_group_icon(index, GroupIcon::Apps);
-                }
-                self.update_panel();
-            }
-            Action::Symbol(name) => {
-                let color = match index.and_then(|i| self.group(i)).map(|g| &g.icon) {
-                    Some(GroupIcon::Symbol { color, .. }) => color.clone(),
-                    _ => "blue".into(),
-                };
-                self.set_group_icon(index, GroupIcon::Symbol { symbol: name.into(), color });
-            }
-            Action::Color(name) => {
-                let symbol = match index.and_then(|i| self.group(i)).map(|g| &g.icon) {
-                    Some(GroupIcon::Symbol { symbol, .. }) => symbol.clone(),
-                    _ => "star".into(),
-                };
-                self.set_group_icon(index, GroupIcon::Symbol { symbol, color: name.into() });
-            }
-            Action::ChoosePicture => {
-                self.close_panel(false);
-                if let Some(path) = choose_picture() {
-                    self.set_group_icon(index, GroupIcon::Picture { path });
-                }
-            }
-            Action::OpenAll(i) => {
-                let targets: Vec<String> =
-                    self.group(i).map(|g| g.apps.iter().map(|a| a.target.clone()).collect()).unwrap_or_default();
-                self.close_panel(false);
-                targets.iter().for_each(|t| {
-                    win::open(t);
-                });
-            }
-            Action::Ungroup(i) => {
-                self.close_panel(true);
-                self.config.ungroup(i);
-                self.save();
-            }
-            Action::RemoveFromGroup(i, app) => {
-                self.close_panel(true);
-                self.config.remove_from_group(i, app);
-                self.save();
-                self.open_group(i);
-            }
-            Action::TakeOut(i, app) => {
-                self.close_panel(true);
-                let still_there = self.group(i).is_some_and(|g| g.apps.len() > 1);
-                if let Some(app) = self.config.remove_from_group(i, app) {
-                    self.config.items.insert(if still_there { i + 1 } else { i }, Item::App(app));
-                }
-                self.save();
-            }
-            Action::Activate(id) => {
-                self.close_panel(false);
-                tasks::activate(HWND(id as _));
-            }
-            Action::CloseWindows(ids) => {
-                self.close_panel(true);
-                ids.iter().for_each(|id| tasks::close(HWND(*id as _)));
-            }
-            Action::Pin(app) => {
-                self.close_panel(true);
-                self.config.items.push(Item::App(app));
-                self.save();
-            }
-            Action::Unpin(i) => {
-                self.close_panel(true);
-                if i < self.config.items.len() {
-                    self.config.items.remove(i);
-                    self.save();
-                }
-            }
-            Action::Layout(kind) => {
-                self.close_panel(true);
-                self.config.layout = kind;
-                self.save();
-            }
-            Action::NowPlaying => {
-                self.close_panel(true);
-                self.config.now_playing = !self.config.now_playing;
-                self.save();
-            }
-            Action::WindowsTaskbar => {
-                self.close_panel(true);
-                self.windows_taskbar = !self.windows_taskbar;
-                if self.windows_taskbar { explorer::restore() } else { explorer::hide() }
-            }
-            Action::Autostart => {
-                self.close_panel(true);
-                autostart::set(!autostart::is_on());
-            }
-            Action::Next => {
-                self.close_panel(true);
-                self.player.order(Order::Next);
-            }
-            Action::Previous => {
-                self.close_panel(true);
-                self.player.order(Order::Previous);
-            }
-            Action::Quit => {
-                self.close_panel(true);
-                self.quit = true;
-            }
-        }
-    }
-
-    fn set_group_icon(&mut self, index: Option<usize>, icon: GroupIcon) {
-        if let Some(Item::Group(g)) = index.and_then(|i| self.config.items.get_mut(i)) {
-            g.icon = icon;
-            self.save();
-            self.update_panel();
-        }
+        self.open_menu(None, entries, Place::Above(x));
     }
 
     // ---------------------------------------------------------------- mouse on the bar
 
     fn click(&mut self, part: Part) {
-        let toggles = match (&self.panel, part) {
-            (Some(p), Part::Item(i)) => p.shows == Shows::Group(i) || p.shows == Shows::Menu(Some(part)),
+        // A second click on the same thing closes what the first one opened.
+        let toggles = self.panel.as_ref().is_some_and(|p| match (p.shows, part) {
+            (Shows::Group(open), Part::Item(i)) => open == i,
+            (Shows::Menu(of), _) => of == Some(part),
+            (Shows::Start, Part::Start) | (Shows::Quick, Part::Status) | (Shows::Calendar, Part::Clock) => true,
             _ => false,
-        };
+        });
         if toggles {
             return self.close_panel(true);
         }
@@ -866,17 +732,22 @@ impl Ui {
                         }
                         _ => {
                             let entries = self.window_entries(&slot);
-                            return self.open_menu(Some(part), entries, self.anchor(Some(part)));
+                            return self.open_menu(Some(part), entries, Place::Above(self.anchor(Some(part))));
                         }
                     },
                 }
             }
-            // Until sotaUI has its own, these open the ones from Windows.
-            Part::Start => press_keys(&[VK_LWIN]),
-            Part::Search => press_keys(&[VK_LWIN, VK_S]),
-            Part::Status => press_keys(&[VK_LWIN, VK_A]),
-            Part::Clock => press_keys(&[VK_LWIN, VK_N]),
-            Part::Live => self.player.order(Order::PlayPause),
+            Part::Start => return self.open(Shows::Start),
+            Part::Status => return self.open(Shows::Quick),
+            Part::Clock => return self.open(Shows::Calendar),
+            Part::Live(i) => match self.live.get(i) {
+                Some(Live::Song) => self.player.order(Order::PlayPause),
+                Some(Live::Timer) if self.countdown.as_ref().is_some_and(|c| c.over) => self.stop_timer(),
+                Some(Live::Timer) => return self.open(Shows::Calendar),
+                Some(Live::Microphone) => _ = win::open("ms-settings:privacy-microphone"),
+                Some(Live::Camera) => _ = win::open("ms-settings:privacy-webcam"),
+                None => {}
+            },
         }
         self.close_panel(false);
     }
@@ -1004,16 +875,18 @@ impl Ui {
         }
         let text = match part {
             Part::Start => "Start".into(),
-            Part::Search => "Search".into(),
             Part::Item(i) => match self.slots.get(i).map(|s| &s.item) {
                 Some(Item::App(a)) => a.name.clone(),
                 Some(Item::Group(g)) => g.name.clone(),
                 None => return self.hide_tip(),
             },
-            Part::Live => match &self.song {
-                Some(s) if s.artist.is_empty() => s.title.clone(),
-                Some(s) => format!("{}, {}", s.title, s.artist),
-                None => return self.hide_tip(),
+            Part::Live(i) => match (self.live.get(i), &self.song) {
+                (Some(Live::Song), Some(s)) if s.artist.is_empty() => s.title.clone(),
+                (Some(Live::Song), Some(s)) => format!("{}, {}", s.title, s.artist),
+                (Some(Live::Timer), _) => "Timer".into(),
+                (Some(Live::Microphone), _) => "An app is using the microphone".into(),
+                (Some(Live::Camera), _) => "An app is using the camera".into(),
+                _ => return self.hide_tip(),
             },
             Part::Status => {
                 let sound = self.status.volume.map_or("Muted".into(), |v| format!("Volume {:.0}%", v * 100.0));
@@ -1022,7 +895,7 @@ impl Ui {
                     None => sound,
                 }
             }
-            Part::Clock => "Notifications and calendar".into(),
+            Part::Clock => "Calendar, notifications and timer".into(),
         };
         self.show_tip(part, &text, 14.0);
     }
@@ -1060,6 +933,8 @@ impl Ui {
             self.quit = true;
         } else if m.hwnd == self.bar_layer.hwnd {
             self.handle_bar(m);
+        } else if m.hwnd == self.edge.hwnd {
+            self.handle_edge(m);
         } else if self.panel.as_ref().is_some_and(|p| p.layer.hwnd == m.hwnd) {
             self.handle_panel(m);
         } else if m.hwnd == self.host {
@@ -1094,9 +969,9 @@ impl Ui {
             }
             WM_RBUTTONUP => match self.bar.layout.hit(x, y) {
                 Some(Part::Item(i)) => self.item_menu(i),
-                Some(Part::Live) => {
+                Some(part @ Part::Live(i)) if self.live.get(i) == Some(&Live::Song) => {
                     let entries = vec![panel::row("Next song", Action::Next), panel::row("Previous song", Action::Previous)];
-                    self.open_menu(Some(Part::Live), entries, self.anchor(Some(Part::Live)));
+                    self.open_menu(Some(part), entries, Place::Above(self.anchor(Some(part))));
                 }
                 _ => self.bar_menu(x),
             },
@@ -1142,96 +1017,6 @@ impl Ui {
         self.save();
     }
 
-    fn handle_panel(&mut self, m: Message) {
-        let scale = self.screen.scale;
-        let (px, py) = m.point();
-        let (x, y) = (px as f32 / scale, py as f32 / scale);
-        let Some(p) = &mut self.panel else { return };
-        match m.id {
-            // Another window is in front now. Right after opening, that is only the keyboard moving
-            // around, and `watch_clicks` closes the panel when the user clicks somewhere else.
-            WM_ACTIVATE if m.w & 0xffff == 0 && p.opened.elapsed() > Duration::from_millis(400) => {
-                self.close_panel(false);
-            }
-            WM_MOUSEMOVE => {
-                let over = p.content.hit(x, y);
-                if over != p.over {
-                    p.over = over;
-                    p.settled = false;
-                }
-            }
-            WM_LBUTTONUP => {
-                let action = p.content.hit(x, y).and_then(|i| p.content.parts[i].action.clone());
-                if action != Some(Action::Rename) {
-                    self.finish_rename(true);
-                }
-                if let Some(action) = action {
-                    self.act(action);
-                }
-            }
-            WM_RBUTTONUP => {
-                // Right-click on an app inside a group.
-                if let Shows::Group(group) = p.shows
-                    && let Some(i) = p.content.hit(x, y)
-                    && let panel::Look::App(app) = &p.content.parts[i].look
-                {
-                    let index = p.content.parts[..i].iter().filter(|p| matches!(p.look, panel::Look::App(_))).count();
-                    let entries = vec![
-                        panel::row("Open", Action::Launch(app.target.clone())),
-                        panel::row("Move to the taskbar", Action::TakeOut(group, index)),
-                        panel::row("Remove from group", Action::RemoveFromGroup(group, index)),
-                    ];
-                    self.open_menu(Some(Part::Item(group)), entries, self.anchor(Some(Part::Item(group))));
-                }
-            }
-            WM_KEYDOWN => {
-                if let Some(name) = &mut p.editing {
-                    // Moving the cursor keeps the old name, to add to it.
-                    if [VK_LEFT, VK_RIGHT, VK_HOME, VK_END].contains(&VIRTUAL_KEY(m.w as u16)) {
-                        name.selected = false;
-                        self.update_panel();
-                    }
-                    return;
-                }
-                let way = match VIRTUAL_KEY(m.w as u16) {
-                    VK_LEFT => (-1, 0),
-                    VK_RIGHT => (1, 0),
-                    VK_UP => (0, -1),
-                    VK_DOWN => (0, 1),
-                    _ => return,
-                };
-                p.over = p.content.step(p.over, way);
-                p.settled = false;
-            }
-            WM_CHAR => match (char::from_u32(m.w as u32), &mut p.editing) {
-                (Some('\x1b'), Some(_)) => self.finish_rename(false),
-                (Some('\x1b'), None) => self.close_panel(true),
-                (Some('\r'), Some(_)) => self.finish_rename(true),
-                (Some('\r'), None) => {
-                    if let Some(action) = p.over.and_then(|i| p.content.parts[i].action.clone()) {
-                        self.act(action);
-                    }
-                }
-                (Some('\x08'), Some(name)) => {
-                    if std::mem::take(&mut name.selected) {
-                        name.text.clear();
-                    }
-                    name.text.pop();
-                    self.update_panel();
-                }
-                (Some(c), Some(name)) if !c.is_control() && (name.selected || name.text.chars().count() < 40) => {
-                    if std::mem::take(&mut name.selected) {
-                        name.text.clear();
-                    }
-                    name.text.push(c);
-                    self.update_panel();
-                }
-                _ => {}
-            },
-            _ => {}
-        }
-    }
-
     fn handle_host(&mut self, m: Message) {
         match m.id {
             WM_CLOSE => self.quit = true,
@@ -1243,6 +1028,11 @@ impl Ui {
                 }
                 self.arrange();
             }
+            WM_FOUND => self.take_answers(),
+            WM_CONTROLS => self.take_controls(),
+            WM_KEYS => self.key_pressed(m.w),
+            WM_THUMBS => self.take_thumbs(),
+            WM_HOTKEY => self.toggle_search(),
             WM_STATUS | WM_POWERBROADCAST => self.refresh_status(),
             WM_TASKS => self.refresh_windows_soon(),
             WM_TIMER => match m.w {
@@ -1259,6 +1049,10 @@ impl Ui {
                     self.refresh_windows();
                 }
                 TIMER_PANEL => self.watch_clicks(),
+                TIMER_HIDE => self.maybe_hide(),
+                TIMER_EDGE => self.edge_reached(),
+                TIMER_COUNT => self.count_down(),
+                TIMER_SWITCH => self.show_switcher(),
                 TIMER_TIP => {
                     unsafe {
                         let _ = KillTimer(Some(self.host), TIMER_TIP);
@@ -1274,6 +1068,9 @@ impl Ui {
                     self.hide_tip();
                     self.bar_layer.hide();
                     self.bar_shadow.layer.hide();
+                    self.edge.hide();
+                } else if self.is_away() {
+                    self.show_edge();
                 }
                 self.dirty = true;
             }
@@ -1286,6 +1083,9 @@ impl Ui {
                     }
                     self.screen = screen;
                     self.arrange();
+                    if self.is_away() {
+                        self.show_edge();
+                    }
                 }
                 self.animate = win::animations_on();
                 if m.id == WM_DISPLAYCHANGE || m.w as u32 == SPI_SETDESKWALLPAPER.0 {
@@ -1342,20 +1142,6 @@ fn key_of(item: &Item) -> String {
         Item::App(a) => a.target.to_lowercase(),
         // The first app stays the same when a group is renamed or gets another icon.
         Item::Group(g) => format!("group:{}", g.apps.first().map_or("", |a| &a.target).to_lowercase()),
-    }
-}
-
-/// Presses keys together, like a person would, to open parts of Windows that have no other door.
-fn press_keys(keys: &[VIRTUAL_KEY]) {
-    let key = |k: &VIRTUAL_KEY, flags| INPUT {
-        r#type: INPUT_KEYBOARD,
-        Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: *k, dwFlags: flags, ..Default::default() } },
-    };
-    let down = keys.iter().map(|k| key(k, KEYBD_EVENT_FLAGS(0)));
-    let up = keys.iter().rev().map(|k| key(k, KEYEVENTF_KEYUP));
-    let all: Vec<INPUT> = down.chain(up).collect();
-    unsafe {
-        SendInput(&all, size_of::<INPUT>() as i32);
     }
 }
 

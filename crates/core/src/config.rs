@@ -14,6 +14,15 @@ pub enum BarLayout {
     TwoPieces,
 }
 
+/// The keys that open the search in the middle of the screen.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SearchKeys {
+    #[default]
+    CtrlSpace,
+    AltSpace,
+}
+
 /// Something that can be started: a shortcut, an exe, or `shell:AppsFolder\<app id>`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct App {
@@ -53,6 +62,17 @@ pub enum Item {
 pub struct Config {
     pub layout: BarLayout,
     pub now_playing: bool,
+    /// The bar slides away while it is not used, and windows get the whole screen.
+    pub auto_hide: bool,
+    pub search_keys: SearchKeys,
+    /// The Windows key alone opens our Start menu.
+    pub windows_key: bool,
+    /// Alt+Tab shows our own switcher.
+    pub alt_tab: bool,
+    /// Space shows a preview of the file selected in the file explorer.
+    pub preview: bool,
+    /// The apps in the Start menu. `None` until it was opened for the first time.
+    pub start: Option<Vec<App>>,
     /// False until the pins of the Windows taskbar were copied over once.
     pub pins_imported: bool,
     pub items: Vec<Item>,
@@ -60,7 +80,18 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Self { layout: BarLayout::OneBar, now_playing: true, pins_imported: false, items: Vec::new() }
+        Self {
+            layout: BarLayout::OneBar,
+            now_playing: true,
+            auto_hide: true,
+            search_keys: SearchKeys::CtrlSpace,
+            windows_key: true,
+            alt_tab: true,
+            preview: true,
+            start: None,
+            pins_imported: false,
+            items: Vec::new(),
+        }
     }
 }
 

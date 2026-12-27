@@ -23,15 +23,17 @@ pub const GROUP_SYMBOLS: [(&str, &str); 12] = [
 ];
 
 /// (name in the settings file, top colour, bottom colour)
-pub const GROUP_COLORS: [(&str, u32, u32); 8] = [
+pub const GROUP_COLORS: [(&str, u32, u32); 10] = [
     ("blue", 0x6cb6ff, 0x1a5fd6),
     ("teal", 0x4fdccb, 0x0b7f8d),
     ("green", 0x6fe09a, 0x12864a),
     ("yellow", 0xffd257, 0xc98508),
     ("orange", 0xffaa5e, 0xdd5a12),
     ("red", 0xff7d80, 0xc61f38),
+    ("pink", 0xff86cf, 0xc2187e),
     ("purple", 0xb794ff, 0x5b2ad0),
     ("graphite", 0x7d889c, 0x363e4d),
+    ("night", 0x3a4460, 0x10141f),
 ];
 
 pub const WIFI: &str = "M3 9.5c5-4.6 13-4.6 18 0M6.5 13.5c3-2.8 8-2.8 11 0M10 17.3c1.2-1 2.8-1 4 0";
@@ -52,9 +54,33 @@ pub const PAUSE: &str = "M7 5h3.5v14H7zM13.5 5H17v14h-3.5z";
 /// The little bars next to a playing song, on a 30 x 26 grid.
 pub const EQUALIZER: &str = "M3 10v6M9 5v16M15 8v10M21 3v20M27 9v8";
 
+pub const POWER: &str = "M12 3v8M7.5 6.2a7.5 7.5 0 1 0 9 0";
+pub const BLUETOOTH: &str = "M7 7.5l10 9L12 21V3l5 4.5l-10 9";
+pub const MOON: &str = "M19.5 14A8 8 0 0 1 10 4.5a8 8 0 1 0 9.5 9.5z";
+pub const SUN: &str = "M12 8a4 4 0 1 0 0 8a4 4 0 0 0 0-8M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4";
+pub const CONTRAST: &str = "M12 3.5a8.5 8.5 0 1 0 0 17a8.5 8.5 0 0 0 0-17zM12 3.5v17M15 5v14M18 6.8v10.4";
+pub const LEFT: &str = "M14.5 5.5L8 12l6.5 6.5";
+pub const RIGHT: &str = "M9.5 5.5L16 12l-6.5 6.5";
+pub const PLUS: &str = "M12 5v14M5 12h14";
+pub const CROSS: &str = "M6 6l12 12M18 6L6 18";
+pub const LOCK: &str = "M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3";
+pub const TIMER: &str = "M12 6a7.5 7.5 0 1 0 0 15a7.5 7.5 0 0 0 0-15M12 10v4M9.5 2.8h5";
+pub const MICROPHONE: &str = "M12 3a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3zM5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21";
+pub const CAMERA: &str = "M4 7h10v10H4zM14 10.5l6-3v9l-6-3";
+pub const SUM: &str = "M5 9h14M5 15h14";
+pub const BELL: &str = "M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15zM10 21h4";
+pub const NEXT: &str = "M6 5l9 7l-9 7zM16 5h2.5v14H16z";
+pub const PREVIOUS: &str = "M18 5l-9 7l9 7zM5.5 5H8v14H5.5z";
+pub const FOLDER: &str =
+    "M3 7a1.5 1.5 0 0 1 1.5-1.5H9l2 2.5h8.5A1.5 1.5 0 0 1 21 9.5v8a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z";
+pub const UP: &str = "M12 20V5M5.5 11.5L12 5l6.5 6.5";
+
 /// Used by the test that checks that every path can be read.
-pub const ALL_UI: [&str; 14] =
-    [WIFI, CABLE, OFFLINE, SPEAKER, SOUND_LOW, SOUND_HIGH, SOUND_OFF, BATTERY, BOLT, SEARCH, CHECK, PLAY, PAUSE, EQUALIZER];
+pub const ALL_UI: [&str; 33] = [
+    WIFI, CABLE, OFFLINE, SPEAKER, SOUND_LOW, SOUND_HIGH, SOUND_OFF, BATTERY, BOLT, SEARCH, CHECK, PLAY, PAUSE, EQUALIZER, POWER,
+    BLUETOOTH, MOON, SUN, CONTRAST, LEFT, RIGHT, PLUS, CROSS, LOCK, TIMER, MICROPHONE, CAMERA, SUM, BELL, NEXT, PREVIOUS, FOLDER,
+    UP,
+];
 
 pub fn group_symbol(name: &str) -> &'static str {
     GROUP_SYMBOLS.iter().find(|s| s.0 == name).unwrap_or(&GROUP_SYMBOLS[0]).1

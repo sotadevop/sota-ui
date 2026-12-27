@@ -12,7 +12,13 @@ mod autostart;
 #[cfg(windows)]
 mod bar;
 #[cfg(windows)]
+mod catalog;
+#[cfg(windows)]
+mod control;
+#[cfg(windows)]
 mod explorer;
+#[cfg(windows)]
+mod keys;
 #[cfg(windows)]
 mod layer;
 #[cfg(windows)]
@@ -26,7 +32,11 @@ mod status;
 #[cfg(windows)]
 mod tasks;
 #[cfg(windows)]
+mod thumbs;
+#[cfg(windows)]
 mod ui;
+#[cfg(windows)]
+mod views;
 #[cfg(windows)]
 mod win;
 

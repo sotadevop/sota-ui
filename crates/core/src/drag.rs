@@ -93,7 +93,7 @@ mod tests {
 
     #[test]
     fn aims() {
-        let l = Layout::new(BarLayout::OneBar, 5, false, true, 3000.0);
+        let l = Layout::new(BarLayout::OneBar, 5, &[], true, 3000.0);
         let items = bar("abcd"); // the fifth is running but not pinned
         let c = |i: usize| l.items[i].center_x();
         assert_eq!(aim(&l, &items, Some(0), c(2), 30.0), Drop::Onto(2));
@@ -109,7 +109,7 @@ mod tests {
 
     #[test]
     fn groups_only_move() {
-        let l = Layout::new(BarLayout::OneBar, 3, false, true, 3000.0);
+        let l = Layout::new(BarLayout::OneBar, 3, &[], true, 3000.0);
         let mut items = bar("abc");
         apply(&mut items, app("a"), Some(0), Drop::Onto(1));
         assert_eq!(names(&items), "[ba]c");

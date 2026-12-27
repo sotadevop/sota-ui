@@ -40,12 +40,21 @@ pub unsafe fn take(text: PWSTR) -> Option<String> {
 
 /// `%LOCALAPPDATA%\sotaUI`: settings and nothing else.
 pub fn data_folder() -> PathBuf {
-    let base = unsafe { SHGetKnownFolderPath(&FOLDERID_LocalAppData, KF_FLAG_DEFAULT, None).ok().and_then(|p| take(p)) };
-    base.map_or_else(std::env::temp_dir, PathBuf::from).join(NAME)
+    known_folder(&FOLDERID_LocalAppData).unwrap_or_else(std::env::temp_dir).join(NAME)
 }
 
-pub fn roaming_folder() -> Option<PathBuf> {
-    unsafe { SHGetKnownFolderPath(&FOLDERID_RoamingAppData, KF_FLAG_DEFAULT, None).ok().and_then(|p| take(p)) }.map(PathBuf::from)
+pub fn known_folder(id: &GUID) -> Option<PathBuf> {
+    unsafe { SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ok().and_then(|p| take(p)) }.map(PathBuf::from)
+}
+
+/// The name of whoever is signed in, for the Start menu.
+pub fn user_name() -> String {
+    use windows::Win32::Security::Authentication::Identity::{GetUserNameExW, NameDisplay};
+    let mut buffer = [0u16; 256];
+    let mut length = buffer.len() as u32;
+    let known = unsafe { GetUserNameExW(NameDisplay, Some(PWSTR(buffer.as_mut_ptr())), &mut length) };
+    let name = if known != 0 { text(&buffer) } else { String::new() };
+    if name.trim().is_empty() { std::env::var("USERNAME").unwrap_or_default() } else { name }
 }
 
 pub fn property(store: &IPropertyStore, key: &PROPERTYKEY) -> Option<String> {
@@ -103,9 +112,70 @@ pub fn animations_on() -> bool {
 
 /// Opens a shortcut, exe, file or `shell:` address the same way a double click does.
 pub fn open(target: &str) -> bool {
+    run(target, None, None)
+}
+
+pub fn open_as_admin(target: &str) -> bool {
+    run(target, Some("runas"), None)
+}
+
+/// Opens the folder a file is in, with the file selected.
+pub fn show_in_folder(path: &str) -> bool {
+    run("explorer.exe", None, Some(&format!("/select,\"{path}\"")))
+}
+
+fn run(target: &str, verb: Option<&str>, options: Option<&str>) -> bool {
     let target = wide(target);
+    let (verb, options) = (verb.map(wide), options.map(wide));
+    let pointer = |t: &Option<Vec<u16>>| t.as_ref().map_or(PCWSTR::null(), |t| PCWSTR(t.as_ptr()));
     // Values up to 32 are error codes from the 16-bit days.
-    unsafe { ShellExecuteW(None, None, PCWSTR(target.as_ptr()), None, None, SW_SHOWNORMAL).0 as usize > 32 }
+    let done = unsafe { ShellExecuteW(None, pointer(&verb), PCWSTR(target.as_ptr()), pointer(&options), None, SW_SHOWNORMAL) };
+    done.0 as usize > 32
+}
+
+pub fn copy_text(text: &str) {
+    use windows::Win32::System::DataExchange::*;
+    use windows::Win32::System::Memory::*;
+    use windows::Win32::System::Ole::CF_UNICODETEXT;
+    let text = wide(text);
+    unsafe {
+        if OpenClipboard(None).is_err() {
+            return;
+        }
+        let _ = EmptyClipboard();
+        if let Ok(memory) = GlobalAlloc(GMEM_MOVEABLE, text.len() * 2) {
+            let place = GlobalLock(memory) as *mut u16;
+            if !place.is_null() {
+                std::ptr::copy_nonoverlapping(text.as_ptr(), place, text.len());
+                let _ = GlobalUnlock(memory);
+                // From here on the memory belongs to Windows.
+                let _ = SetClipboardData(CF_UNICODETEXT.0 as u32, Some(HANDLE(memory.0)));
+            }
+        }
+        let _ = CloseClipboard();
+    }
+}
+
+pub fn pasted_text() -> Option<String> {
+    use windows::Win32::System::DataExchange::*;
+    use windows::Win32::System::Memory::*;
+    use windows::Win32::System::Ole::CF_UNICODETEXT;
+    unsafe {
+        OpenClipboard(None).ok()?;
+        let text = GetClipboardData(CF_UNICODETEXT.0 as u32).ok().and_then(|data| {
+            let memory = HGLOBAL(data.0);
+            let place = GlobalLock(memory) as *const u16;
+            if place.is_null() {
+                return None;
+            }
+            let length = GlobalSize(memory) / 2;
+            let out = text(std::slice::from_raw_parts(place, length));
+            let _ = GlobalUnlock(memory);
+            Some(out)
+        });
+        let _ = CloseClipboard();
+        text
+    }
 }
 
 /// Development builds are tried out with Wine, which lacks some functions of Windows.

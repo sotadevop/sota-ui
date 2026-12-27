@@ -9,7 +9,7 @@ use sotaui_core::identity::{Identity, is_packaged};
 use std::path::Path;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
-use windows::Win32::Storage::EnhancedStorage::{PKEY_AppUserModel_ID, PKEY_FileDescription};
+use windows::Win32::Storage::EnhancedStorage::{PKEY_AppUserModel_ID, PKEY_FileDescription, PKEY_Link_TargetParsingPath};
 use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_NORMAL;
 use windows::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
 use windows::Win32::System::Com::*;
@@ -29,7 +29,9 @@ fn explorer_exe() -> String {
 /// Works out which app a pinned icon stands for.
 pub fn identity_of(target: &str) -> Identity {
     if let Some(id) = strip_prefix_ignore_case(target, APPS_FOLDER) {
-        return Identity::new(Some(id), None);
+        // Programs without an id of their own are in that list by the path of their shortcut.
+        let exe = if is_packaged(id) { None } else { program_behind(target) };
+        return Identity::new(Some(id), exe.as_deref());
     }
     if !target.to_lowercase().ends_with(".lnk") {
         return Identity::new(None, Some(target));
@@ -45,6 +47,40 @@ pub fn identity_of(target: &str) -> Identity {
 fn strip_prefix_ignore_case<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
     let start = text.get(..prefix.len())?;
     start.eq_ignore_ascii_case(prefix).then(|| &text[prefix.len()..])
+}
+
+fn program_behind(target: &str) -> Option<String> {
+    let path = win::wide(target);
+    unsafe {
+        let item: IShellItem2 = SHCreateItemFromParsingName(PCWSTR(path.as_ptr()), None).ok()?;
+        win::take(item.GetString(&PKEY_Link_TargetParsingPath).ok()?)
+    }
+}
+
+/// The file a shortcut leads to.
+pub fn shortcut_target(path: &str) -> Option<String> {
+    read_shortcut(path)?.0
+}
+
+/// Everything in Windows' list of installed apps, in no particular order.
+pub fn apps_folder() -> Vec<App> {
+    let mut out = Vec::new();
+    unsafe {
+        let Ok(folder) = SHGetKnownFolderItem::<IShellItem>(&FOLDERID_AppsFolder, KF_FLAG_DEFAULT, None) else { return out };
+        let Ok(items) = folder.BindToHandler::<_, IEnumShellItems>(None, &BHID_EnumItems) else { return out };
+        loop {
+            let mut next = [None];
+            if items.Next(&mut next, None).is_err() {
+                break;
+            }
+            let [Some(item)] = next else { break };
+            let text = |kind| item.GetDisplayName(kind).ok().and_then(|t| win::take(t));
+            if let (Some(name), Some(id)) = (text(SIGDN_NORMALDISPLAY), text(SIGDN_PARENTRELATIVEPARSING)) {
+                out.push(App { name, target: format!("{APPS_FOLDER}{id}") });
+            }
+        }
+    }
+    out
 }
 
 fn read_shortcut(path: &str) -> Option<(Option<String>, Option<String>)> {
@@ -123,7 +159,7 @@ pub fn from_path(path: &str) -> App {
 /// The programs pinned to the Windows taskbar. Pinned Store apps are not included, because
 /// Windows only lists those in a private format.
 pub fn windows_pins() -> Vec<App> {
-    let Some(folder) = win::roaming_folder() else { return Vec::new() };
+    let Some(folder) = win::known_folder(&FOLDERID_RoamingAppData) else { return Vec::new() };
     let folder = folder.join("Microsoft\\Internet Explorer\\Quick Launch\\User Pinned\\TaskBar");
     let Ok(files) = std::fs::read_dir(folder) else { return Vec::new() };
     let mut out: Vec<App> = files
@@ -271,22 +307,22 @@ pub fn decode(
 
 /// Loads icons on a second thread, so a slow disk never freezes the bar.
 pub struct Loader {
-    ask: std::sync::mpsc::Sender<(String, i32, bool)>,
+    ask: std::sync::mpsc::Sender<(String, String, i32, bool)>,
     pub done: std::sync::mpsc::Receiver<(String, Option<Image>)>,
 }
 
 impl Loader {
     /// `ready` is called on the other thread whenever something arrived in `done`.
     pub fn new(ready: impl Fn() + Send + 'static) -> Self {
-        let (ask, asked) = std::sync::mpsc::channel::<(String, i32, bool)>();
+        let (ask, asked) = std::sync::mpsc::channel::<(String, String, i32, bool)>();
         let (send, done) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             unsafe {
                 let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
             }
-            for (target, size, is_picture) in asked {
+            for (key, target, size, is_picture) in asked {
                 let image = load_icon(&target, size, is_picture);
-                if send.send((target, image)).is_err() {
+                if send.send((key, image)).is_err() {
                     break;
                 }
                 ready();
@@ -295,7 +331,8 @@ impl Loader {
         Self { ask, done }
     }
 
-    pub fn load(&self, target: &str, size: i32, is_picture: bool) {
-        let _ = self.ask.send((target.to_string(), size, is_picture));
+    /// The answer comes back in `done` together with `key`.
+    pub fn load(&self, key: &str, target: &str, size: i32, is_picture: bool) {
+        let _ = self.ask.send((key.to_string(), target.to_string(), size, is_picture));
     }
 }

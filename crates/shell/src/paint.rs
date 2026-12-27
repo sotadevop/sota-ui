@@ -35,7 +35,7 @@ pub const TEXT: Color = rgb(0xf1f4fa, 1.0);
 pub const TEXT_SOFT: Color = rgb(0xcdd5e3, 1.0);
 pub const ACCENT: Color = rgb(0x7cc0ff, 1.0);
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Align {
     Left,
     Center,
@@ -47,10 +47,20 @@ pub struct Font {
     pub size: f32,
     pub weight: i32,
     pub align: Align,
+    pub face: Face,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Face {
+    Text,
+    /// Every letter is equally wide, for code.
+    Mono,
+    /// The icons of Windows.
+    Icons,
 }
 
 pub const fn font(size: f32, weight: i32, align: Align) -> Font {
-    Font { size, weight, align }
+    Font { size, weight, align, face: Face::Text }
 }
 
 fn color(c: Color) -> D2D1_COLOR_F {
@@ -70,7 +80,7 @@ pub struct Painter {
     target: ID2D1DCRenderTarget,
     round_line: ID2D1StrokeStyle,
     shapes: RefCell<HashMap<usize, ID2D1PathGeometry>>,
-    fonts: RefCell<HashMap<(u32, i32, Align), IDWriteTextFormat>>,
+    fonts: RefCell<HashMap<(u32, i32, Align, Face), IDWriteTextFormat>>,
 }
 
 impl Painter {
@@ -181,16 +191,21 @@ impl Painter {
     }
 
     fn format(&self, f: Font) -> Option<IDWriteTextFormat> {
-        let key = ((f.size * 10.0) as u32, f.weight, f.align);
+        let key = ((f.size * 10.0) as u32, f.weight, f.align, f.face);
         if let Some(format) = self.fonts.borrow().get(&key) {
             return Some(format.clone());
         }
         let format = unsafe {
             // The Windows 11 system font. Windows 10 falls back to a similar one by itself.
+            let name = match f.face {
+                Face::Text => w!("Segoe UI Variable Text"),
+                Face::Mono => w!("Consolas"),
+                Face::Icons => w!("Segoe Fluent Icons"),
+            };
             let format = self
                 .write
                 .CreateTextFormat(
-                    w!("Segoe UI Variable Text"),
+                    name,
                     None,
                     DWRITE_FONT_WEIGHT(f.weight),
                     DWRITE_FONT_STYLE_NORMAL,
@@ -366,6 +381,21 @@ impl Canvas<'_> {
         }
     }
 
+    /// Everything drawn inside `paint` stays inside `r`.
+    pub fn clip(&self, r: Rect, paint: impl FnOnce()) {
+        unsafe { self.painter.target.PushAxisAlignedClip(&rect(r), D2D1_ANTIALIAS_MODE_ALIASED) };
+        paint();
+        unsafe { self.painter.target.PopAxisAlignedClip() };
+    }
+
+    /// Draws a picture as large as possible inside `r`, without stretching it.
+    pub fn picture_inside(&self, picture: &Picture, r: Rect, radius: f32) {
+        let size = unsafe { picture.GetSize() };
+        let k = (r.w / size.width.max(1.0)).min(r.h / size.height.max(1.0));
+        let (w, h) = (size.width * k, size.height * k);
+        self.picture(picture, Rect::new(r.center_x() - w / 2.0, r.center_y() - h / 2.0, w, h), radius, 1.0);
+    }
+
     /// Everything drawn inside `paint` is scaled around the middle of `around` and moved up.
     pub fn lifted(&self, around: Rect, scale: f32, up: f32, paint: impl FnOnce()) {
         let (cx, cy) = (around.center_x(), around.center_y());
@@ -402,6 +432,24 @@ impl Surface {
             let before = SelectObject(dc, bitmap.into());
             Ok(Self { dc, bitmap, before, pixels: pixels as _, width, height })
         }
+    }
+
+    pub fn dc(&self) -> HDC {
+        self.dc
+    }
+
+    /// A smaller copy of the part `from`. The result has no see-through places.
+    pub fn shrink(&mut self, from: RECT, by: f32) -> Option<Image> {
+        let (w, h) = (from.right - from.left, from.bottom - from.top);
+        let mut small = Self::new((w as f32 * by) as i32, (h as f32 * by) as i32).ok()?;
+        unsafe {
+            SetStretchBltMode(small.dc, HALFTONE);
+            let (sw, sh) = (small.width, small.height);
+            StretchBlt(small.dc, 0, 0, sw, sh, Some(self.dc), from.left, from.top, w, h, SRCCOPY).ok().ok()?;
+        }
+        let mut pixels = small.pixels().to_vec();
+        pixels.chunks_exact_mut(4).for_each(|p| p[3] = 255);
+        Image::from_pixels(small.width as usize, small.height as usize, pixels)
     }
 
     fn pixels(&mut self) -> &mut [u8] {

@@ -1,6 +1,7 @@
 //! Network, sound, battery and time.
 
 use crate::layer::WM_STATUS;
+use sotaui_core::calendar::Day;
 use std::ffi::c_void;
 use windows::Win32::Foundation::*;
 use windows::Win32::Globalization::*;
@@ -98,6 +99,27 @@ impl Reader {
         }
     }
 
+    pub fn set_volume(&mut self, value: f32) {
+        self.volume();
+        if let Some(sound) = &self.sound {
+            unsafe {
+                let _ = sound.SetMasterVolumeLevelScalar(value.clamp(0.0, 1.0), std::ptr::null());
+                let _ = sound.SetMute(false, std::ptr::null());
+            }
+        }
+    }
+
+    pub fn toggle_mute(&mut self) {
+        self.volume();
+        if let Some(sound) = &self.sound {
+            unsafe {
+                if let Ok(quiet) = sound.GetMute() {
+                    let _ = sound.SetMute(!quiet.as_bool(), std::ptr::null());
+                }
+            }
+        }
+    }
+
     /// Turns the volume up or down a little, for the mouse wheel.
     pub fn change_volume(&mut self, by: f32) {
         self.volume();
@@ -160,4 +182,40 @@ fn now() -> (String, String) {
 pub fn until_next_minute() -> u32 {
     let t = unsafe { GetLocalTime() };
     60_000 - (t.wSecond as u32 * 1000 + t.wMilliseconds as u32).min(59_900) + 20
+}
+
+/// The texts of a calendar page, in the user's language.
+pub struct Words {
+    pub title: String,
+    pub date: String,
+    /// Monday to Sunday.
+    pub names: [String; 7],
+    /// The first day of the week: 0 is Monday.
+    pub first: u32,
+}
+
+pub fn today() -> Day {
+    let t = unsafe { GetLocalTime() };
+    Day { year: t.wYear as i32, month: t.wMonth as u32, day: t.wDay as u32 }
+}
+
+pub fn words(year: i32, month: u32) -> Words {
+    let write = |t: &SYSTEMTIME, how: PCWSTR| unsafe {
+        let mut buffer = [0u16; 128];
+        let n = GetDateFormatEx(None, ENUM_DATE_FORMATS_FLAGS(0), Some(t), how, Some(&mut buffer), None);
+        String::from_utf16_lossy(&buffer[..(n.max(1) - 1) as usize])
+    };
+    let info = |kind: u32| unsafe {
+        let mut buffer = [0u16; 32];
+        GetLocaleInfoEx(None, kind, Some(&mut buffer));
+        crate::win::text(&buffer)
+    };
+    let now = unsafe { GetLocalTime() };
+    let page = SYSTEMTIME { wYear: year as u16, wMonth: month as u16, wDay: 1, ..Default::default() };
+    Words {
+        title: write(&page, w!("MMMM yyyy")),
+        date: write(&now, w!("dddd, d MMMM")),
+        names: std::array::from_fn(|i| info(LOCALE_SSHORTESTDAYNAME1 + i as u32)),
+        first: info(LOCALE_IFIRSTDAYOFWEEK).parse().unwrap_or(0),
+    }
 }
