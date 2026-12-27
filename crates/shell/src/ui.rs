@@ -1055,7 +1055,10 @@ impl Ui {
     // ---------------------------------------------------------------- messages
 
     pub fn handle(&mut self, m: Message) {
-        if m.hwnd == self.bar_layer.hwnd {
+        // SotaHub asks the bar to close before it updates or removes sotaUI.
+        if m.id == WM_CLOSE && m.hwnd == self.bar_layer.hwnd {
+            self.quit = true;
+        } else if m.hwnd == self.bar_layer.hwnd {
             self.handle_bar(m);
         } else if self.panel.as_ref().is_some_and(|p| p.layer.hwnd == m.hwnd) {
             self.handle_panel(m);

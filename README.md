@@ -20,13 +20,19 @@ taskbar is always one click away. sotaUI does not replace anything permanently.
 - **Files too:** drag a program, shortcut or file from the desktop onto the bar to pin it.
 - **Clock, network, sound and battery.** The mouse wheel over the sound symbol changes the volume.
 
+## Install
+
+Install it with SotaHub, which also updates it. While there are only test versions, choose **Newest beta** for sotaUI
+there. SotaHub puts it in `%LOCALAPPDATA%\Programs\sotaUI`, and no administrator rights are needed. An update closes
+sotaUI, so open it again afterwards. It also runs from any other folder: it is one exe.
+
 ## The safety net
 
 sotaUI only hides the Windows taskbar while it runs. If it closes, crashes or is killed, a second tiny copy of it
 notices and brings the Windows taskbar back. If both are gone, run `sotaui.exe --restore`.
 
-To close sotaUI: right-click the clock, then **Close sotaUI**. To remove it: close it, delete the exe and the folder
-`%LOCALAPPDATA%\sotaUI`. If you switched on "Start with Windows", switch it off first.
+To close sotaUI: right-click the clock, then **Close sotaUI**. To remove it: switch off "Start with Windows" if you
+switched it on, uninstall it in SotaHub or delete the exe, and delete the settings in `%LOCALAPPDATA%\sotaUI`.
 
 ## Not there yet
 
