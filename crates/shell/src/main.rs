@@ -167,11 +167,12 @@ mod app {
             }
         }
         HOST.set(host);
-        let flags = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS;
-        for (from, to) in [
-            (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
-            (EVENT_OBJECT_SHOW, EVENT_OBJECT_HIDE),
-            (EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED),
+        let others = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS;
+        for (from, to, flags) in [
+            // Also when sotaUI itself brings a window forward, so its icon is marked as active.
+            (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, WINEVENT_OUTOFCONTEXT),
+            (EVENT_OBJECT_SHOW, EVENT_OBJECT_HIDE, others),
+            (EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED, others),
         ] {
             unsafe {
                 SetWinEventHook(from, to, None, Some(changed), 0, 0, flags);

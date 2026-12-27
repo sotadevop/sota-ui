@@ -17,7 +17,7 @@ use sotaui_core::layout::{Layout, MARGIN, Part, Rect, TILE};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::Graphics::Gdi::*;
@@ -31,6 +31,7 @@ use windows::core::*;
 const TIMER_CLOCK: usize = 1;
 const TIMER_TASKS: usize = 2;
 const TIMER_TIP: usize = 3;
+const TIMER_PANEL: usize = 4;
 
 struct Window {
     hwnd: HWND,
@@ -54,7 +55,7 @@ struct Panel {
     content: Content,
     behind: Option<Picture>,
     over: Option<usize>,
-    editing: Option<String>,
+    editing: Option<panel::Naming>,
     tab: IconTab,
     opened: Instant,
     settled: bool,
@@ -87,6 +88,8 @@ pub struct Ui {
     pinned: Vec<Identity>,
     windows: Vec<Window>,
     active: HWND,
+    /// Whether a mouse button was down when `watch_clicks` last looked.
+    button_down: bool,
     attention: HashSet<isize>,
     icons: RefCell<HashMap<String, Option<Picture>>>,
     loader: Loader,
@@ -143,6 +146,7 @@ impl Ui {
             pinned: Vec::new(),
             windows: Vec::new(),
             active: HWND::default(),
+            button_down: false,
             attention: HashSet::new(),
             icons: Default::default(),
             loader: Loader::new(poster(host, WM_ICONS)),
@@ -277,13 +281,17 @@ impl Ui {
                 self.windows.push(Window { hwnd, identity, app });
             }
         }
+        self.look_who_is_active();
+        self.attention.remove(&(self.active.0 as isize));
+        self.rebuild();
+    }
+
+    fn look_who_is_active(&mut self) {
         let front = tasks::active();
         // Our own panels do not count: the app below them still looks active.
         if !self.is_ours(front) {
             self.active = front;
         }
-        self.attention.remove(&(self.active.0 as isize));
-        self.rebuild();
     }
 
     fn is_ours(&self, hwnd: HWND) -> bool {
@@ -514,8 +522,31 @@ impl Ui {
             y,
         });
         self.draw_panel();
+        self.button_down = mouse_down();
         unsafe {
+            SetTimer(Some(self.host), TIMER_PANEL, 30, None);
             let _ = SetForegroundWindow(hwnd);
+        }
+    }
+
+    /// Closes the panel after a click outside of it. Windows only reports that itself while the
+    /// panel has the keyboard, which it does not always get.
+    fn watch_clicks(&mut self) {
+        if self.panel.is_none() {
+            unsafe {
+                let _ = KillTimer(Some(self.host), TIMER_PANEL);
+            }
+            return;
+        }
+        let down = mouse_down();
+        let before = std::mem::replace(&mut self.button_down, down);
+        let pressed = down && !before;
+        let mut point = POINT::default();
+        if pressed
+            && unsafe { GetCursorPos(&mut point) }.is_ok()
+            && !self.is_ours(unsafe { GetAncestor(WindowFromPoint(point), GA_ROOT) })
+        {
+            self.close_panel(false);
         }
     }
 
@@ -583,7 +614,7 @@ impl Ui {
     fn update_panel(&mut self) {
         let Some(p) = &self.panel else { return };
         let content = match p.shows {
-            Shows::Group(i) => self.group(i).map(|g| panel::group(i, g, p.editing.as_deref())),
+            Shows::Group(i) => self.group(i).map(|g| panel::group(i, g, p.editing.as_ref())),
             Shows::Picker(i) => self.group(i).map(|g| panel::picker(i, g, p.tab)),
             Shows::Menu(_) => return,
         };
@@ -607,7 +638,7 @@ impl Ui {
     fn finish_rename(&mut self, keep: bool) {
         let Some(p) = &mut self.panel else { return };
         let (Some(name), Shows::Group(i)) = (p.editing.take(), p.shows.clone()) else { return };
-        let name = name.trim().to_string();
+        let name = name.text.trim().to_string();
         if keep
             && !name.is_empty()
             && let Some(Item::Group(g)) = self.config.items.get_mut(i)
@@ -676,7 +707,7 @@ impl Ui {
                 if let (Some(i), Some(p)) = (index, &mut self.panel)
                     && let Some(Item::Group(g)) = self.config.items.get(i)
                 {
-                    p.editing = Some(g.name.clone());
+                    p.editing = Some(panel::Naming { text: g.name.clone(), selected: true });
                     self.update_panel();
                 }
             }
@@ -822,10 +853,17 @@ impl Ui {
                         [] => {
                             win::open(&app.target);
                         }
-                        [only] if slot.active && !unsafe { IsIconic(HWND(only as _)) }.as_bool() => {
-                            tasks::minimize(HWND(only as _))
+                        [only] => {
+                            // Ask again: the last report from Windows may be a moment old.
+                            self.look_who_is_active();
+                            let window = HWND(only as _);
+                            if self.active == window && !unsafe { IsIconic(window) }.as_bool() {
+                                tasks::minimize(window);
+                            } else {
+                                tasks::activate(window);
+                            }
+                            self.refresh_windows_soon();
                         }
-                        [only] => tasks::activate(HWND(only as _)),
                         _ => {
                             let entries = self.window_entries(&slot);
                             return self.open_menu(Some(part), entries, self.anchor(Some(part)));
@@ -1107,12 +1145,10 @@ impl Ui {
         let (x, y) = (px as f32 / scale, py as f32 / scale);
         let Some(p) = &mut self.panel else { return };
         match m.id {
-            // Clicked somewhere else. (Wine on Linux takes the keyboard away right after opening;
-            // this keeps panels open when trying things out there.)
-            WM_ACTIVATE if m.w & 0xffff == 0 => {
-                if !(cfg!(debug_assertions) && std::env::var_os("SOTAUI_KEEP_PANELS").is_some()) {
-                    self.close_panel(false);
-                }
+            // Another window is in front now. Right after opening, that is only the keyboard moving
+            // around, and `watch_clicks` closes the panel when the user clicks somewhere else.
+            WM_ACTIVATE if m.w & 0xffff == 0 && p.opened.elapsed() > Duration::from_millis(400) => {
+                self.close_panel(false);
             }
             WM_MOUSEMOVE => {
                 let over = p.content.hit(x, y);
@@ -1146,7 +1182,12 @@ impl Ui {
                 }
             }
             WM_KEYDOWN => {
-                if p.editing.is_some() {
+                if let Some(name) = &mut p.editing {
+                    // Moving the cursor keeps the old name, to add to it.
+                    if [VK_LEFT, VK_RIGHT, VK_HOME, VK_END].contains(&VIRTUAL_KEY(m.w as u16)) {
+                        name.selected = false;
+                        self.update_panel();
+                    }
                     return;
                 }
                 let way = match VIRTUAL_KEY(m.w as u16) {
@@ -1169,11 +1210,17 @@ impl Ui {
                     }
                 }
                 (Some('\x08'), Some(name)) => {
-                    name.pop();
+                    if std::mem::take(&mut name.selected) {
+                        name.text.clear();
+                    }
+                    name.text.pop();
                     self.update_panel();
                 }
-                (Some(c), Some(name)) if !c.is_control() && name.chars().count() < 40 => {
-                    name.push(c);
+                (Some(c), Some(name)) if !c.is_control() && (name.selected || name.text.chars().count() < 40) => {
+                    if std::mem::take(&mut name.selected) {
+                        name.text.clear();
+                    }
+                    name.text.push(c);
                     self.update_panel();
                 }
                 _ => {}
@@ -1208,6 +1255,7 @@ impl Ui {
                     }
                     self.refresh_windows();
                 }
+                TIMER_PANEL => self.watch_clicks(),
                 TIMER_TIP => {
                     unsafe {
                         let _ = KillTimer(Some(self.host), TIMER_TIP);
@@ -1306,6 +1354,11 @@ fn press_keys(keys: &[VIRTUAL_KEY]) {
     unsafe {
         SendInput(&all, size_of::<INPUT>() as i32);
     }
+}
+
+/// Whether a mouse button is down, or was since the last time this was asked.
+fn mouse_down() -> bool {
+    [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON].map(|b| unsafe { GetAsyncKeyState(b.0 as i32) } != 0).contains(&true)
 }
 
 fn choose_picture() -> Option<String> {

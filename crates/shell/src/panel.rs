@@ -43,11 +43,20 @@ pub enum Action {
     Quit,
 }
 
+/// A name being typed. The old one starts out selected, so typing replaces it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Naming {
+    pub text: String,
+    pub selected: bool,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Look {
     Title(String),
-    /// A group's name. `true` while it is being changed.
-    Name(String, bool),
+    /// A group's name.
+    Name(String),
+    /// The same while it is being changed.
+    Naming(Naming),
     App(App),
     Dots,
     Tab(&'static str, bool),
@@ -80,15 +89,23 @@ fn part(rect: Rect, look: Look, action: Option<Action>) -> Part {
     Part { rect, look, action }
 }
 
+/// The box around a group's name.
+fn name_field(r: Rect) -> Rect {
+    Rect::new(r.x - 10.0, r.y + 2.0, r.w + 10.0, r.h - 4.0)
+}
+
 /// The apps of a group. The sizes are the ones from GroupLauncher.
-pub fn group(index: usize, group: &Group, editing: Option<&str>) -> Content {
+pub fn group(index: usize, group: &Group, editing: Option<&Naming>) -> Content {
     let count = group.apps.len();
     let columns = 4.max((count as f32).sqrt().ceil() as usize);
     let width = 24.0 + 88.0 * columns as f32;
     let mut parts = vec![
         part(
             Rect::new(18.0, 10.0, width - 90.0, 40.0),
-            Look::Name(editing.unwrap_or(&group.name).to_string(), editing.is_some()),
+            match editing {
+                Some(naming) => Look::Naming(naming.clone()),
+                None => Look::Name(group.name.clone()),
+            },
             Some(Action::Rename),
         ),
         part(Rect::new(width - 56.0, 10.0, 40.0, 40.0), Look::Dots, Some(Action::OpenPicker(index))),
@@ -235,14 +252,22 @@ impl Content {
             let hot = over == Some(i);
             match &p.look {
                 Look::Title(text) => c.text(text, r, NAME_FONT, TEXT),
-                Look::Name(text, editing) => {
-                    if hot || *editing {
-                        let back = Rect::new(r.x - 10.0, r.y + 2.0, r.w + 10.0, r.h - 4.0);
-                        c.fill(back, 9.0, white(if *editing { 0.12 } else { 0.08 }));
+                Look::Name(text) => {
+                    if hot {
+                        c.fill(name_field(r), 9.0, white(0.08));
                     }
                     c.text(text, r, NAME_FONT, TEXT);
-                    if *editing {
-                        let end = (r.x + painter.text_width(text, NAME_FONT) + 1.0).min(r.right() - 4.0);
+                }
+                Look::Naming(Naming { text, selected }) => {
+                    c.fill(name_field(r), 9.0, white(0.12));
+                    let width = painter.text_width(text, NAME_FONT);
+                    if *selected {
+                        let marked = Rect::new(r.x - 2.0, r.y + 8.0, (width + 4.0).min(r.w - 4.0), r.h - 16.0);
+                        c.fill(marked, 3.0, rgb(0x7cc0ff, 0.35));
+                    }
+                    c.text(text, r, NAME_FONT, TEXT);
+                    if !*selected {
+                        let end = (r.x + width + 1.0).min(r.right() - 4.0);
                         c.fill(Rect::new(end, r.y + 10.0, 1.5, 20.0), 0.75, ACCENT);
                     }
                 }
