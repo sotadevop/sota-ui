@@ -178,6 +178,40 @@ fn now() -> (String, String) {
     }
 }
 
+/// The time of day, or the date if it was not today. `when` counts from 1601, as Windows does.
+pub fn time_of(when: i64) -> String {
+    use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
+    let file = FILETIME { dwLowDateTime: when as u32, dwHighDateTime: (when >> 32) as u32 };
+    let (mut utc, mut local) = (SYSTEMTIME::default(), SYSTEMTIME::default());
+    unsafe {
+        let _ = FileTimeToSystemTime(&file, &mut utc);
+        let _ = SystemTimeToTzSpecificLocalTime(None, &utc, &mut local);
+        let mut buffer = [0u16; 64];
+        let day = Day { year: local.wYear as i32, month: local.wMonth as u32, day: local.wDay as u32 };
+        let n = if day == today() {
+            GetTimeFormatEx(None, TIME_NOSECONDS, Some(&local), None, Some(&mut buffer))
+        } else {
+            GetDateFormatEx(None, ENUM_DATE_FORMATS_FLAGS(0), Some(&local), w!("d MMM"), Some(&mut buffer), None)
+        };
+        String::from_utf16_lossy(&buffer[..(n.max(1) - 1) as usize])
+    }
+}
+
+/// A date in the user's language. `when` counts seconds from 1970.
+pub fn day_of(when: u64) -> String {
+    use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
+    let when = (when + 11_644_473_600) * 10_000_000;
+    let file = FILETIME { dwLowDateTime: when as u32, dwHighDateTime: (when >> 32) as u32 };
+    let (mut utc, mut local) = (SYSTEMTIME::default(), SYSTEMTIME::default());
+    unsafe {
+        let _ = FileTimeToSystemTime(&file, &mut utc);
+        let _ = SystemTimeToTzSpecificLocalTime(None, &utc, &mut local);
+        let mut buffer = [0u16; 64];
+        let n = GetDateFormatEx(None, ENUM_DATE_FORMATS_FLAGS(0), Some(&local), w!("d MMM yyyy"), Some(&mut buffer), None);
+        String::from_utf16_lossy(&buffer[..(n.max(1) - 1) as usize])
+    }
+}
+
 /// Milliseconds until the clock has to change.
 pub fn until_next_minute() -> u32 {
     let t = unsafe { GetLocalTime() };

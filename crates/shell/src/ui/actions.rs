@@ -97,7 +97,7 @@ impl Ui {
             }
             Action::Pin(app) => {
                 self.close_panel(true);
-                self.config.items.push(Item::App(app));
+                self.config.pin(usize::MAX, app);
                 self.save();
             }
             Action::Unpin(i) => {
@@ -216,6 +216,8 @@ impl Ui {
                     Entry::Line,
                     panel::row("Restart", Action::Power(Power::Restart)),
                     panel::row("Shut down", Action::Power(Power::ShutDown)),
+                    Entry::Line,
+                    panel::row("Close sotaUI", Action::Quit),
                 ];
                 self.open_menu(None, entries, Place::Pointer);
             }
@@ -254,6 +256,7 @@ impl Ui {
                     Entry::Line,
                     on("Windows key opens this Start menu", c.windows_key, Setting::WindowsKey),
                     on("Alt + Tab shows this window switcher", c.alt_tab, Setting::AltTab),
+                    on("Windows key + E opens this file explorer", c.windows_e, Setting::WindowsE),
                     on("Space previews files", c.preview, Setting::Preview),
                 ];
                 self.open_menu(None, entries, Place::Above(self.anchor(None)));
@@ -265,6 +268,7 @@ impl Ui {
                     Setting::AutoHide => &mut c.auto_hide,
                     Setting::WindowsKey => &mut c.windows_key,
                     Setting::AltTab => &mut c.alt_tab,
+                    Setting::WindowsE => &mut c.windows_e,
                     Setting::Preview => &mut c.preview,
                 };
                 *value = !*value;
@@ -278,7 +282,22 @@ impl Ui {
                 self.save();
                 self.set_keys();
             }
-            Action::Dismiss(_) | Action::DismissAll | Action::Tray(_) => {}
+            Action::Dismiss(id) => {
+                self.notice_list.retain(|n| n.id != id);
+                self.notices.ask(notices::Ask::Dismiss(id));
+                self.update_panel();
+            }
+            Action::DismissAll => {
+                self.notice_list.clear();
+                self.notices.ask(notices::Ask::DismissAll);
+                self.update_panel();
+            }
+            Action::ClosePreview => self.close_panel(false),
+            Action::Tray(i) => {
+                if let Some(icon) = self.tray.get(i) {
+                    tray::click(icon, false);
+                }
+            }
         }
     }
 
@@ -324,7 +343,10 @@ impl Ui {
     pub(super) fn set_keys(&mut self) {
         let c = &self.config;
         let flag = |on: bool, what: u32| if on { what } else { 0 };
-        let all = flag(c.windows_key, keys::WINDOWS_KEY) | flag(c.alt_tab, keys::ALT_TAB) | flag(c.preview, keys::SPACE);
+        let all = flag(c.windows_key, keys::WINDOWS_KEY)
+            | flag(c.alt_tab, keys::ALT_TAB)
+            | flag(c.windows_e, keys::WINDOWS_E)
+            | flag(c.preview, keys::SPACE);
         keys::want(all);
         let with = match c.search_keys {
             SearchKeys::CtrlSpace => MOD_CONTROL,
@@ -340,6 +362,12 @@ impl Ui {
 
     pub(super) fn live_now(&self) -> Vec<Live> {
         let mut out = Vec::new();
+        if !self.in_use.camera.is_empty() {
+            out.push(Live::Camera);
+        }
+        if !self.in_use.microphone.is_empty() {
+            out.push(Live::Microphone);
+        }
         if self.countdown.is_some() {
             out.push(Live::Timer);
         }

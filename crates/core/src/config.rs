@@ -69,12 +69,16 @@ pub struct Config {
     pub windows_key: bool,
     /// Alt+Tab shows our own switcher.
     pub alt_tab: bool,
+    /// The Windows key with E opens our own file explorer.
+    pub windows_e: bool,
     /// Space shows a preview of the file selected in the file explorer.
     pub preview: bool,
     /// The apps in the Start menu. `None` until it was opened for the first time.
     pub start: Option<Vec<App>>,
     /// False until the pins of the Windows taskbar were copied over once.
     pub pins_imported: bool,
+    /// False until our own file explorer was put on the bar once.
+    pub files_added: bool,
     pub items: Vec<Item>,
 }
 
@@ -87,9 +91,11 @@ impl Default for Config {
             search_keys: SearchKeys::CtrlSpace,
             windows_key: true,
             alt_tab: true,
+            windows_e: true,
             preview: true,
             start: None,
             pins_imported: false,
+            files_added: false,
             items: Vec::new(),
         }
     }
@@ -119,6 +125,14 @@ impl Config {
         let new = path.with_extension("new");
         fs::write(&new, text)?;
         fs::rename(&new, path)
+    }
+
+    /// Puts an app on the bar, unless it has a place there already.
+    pub fn pin(&mut self, at: usize, app: App) {
+        let same = |i: &Item| matches!(i, Item::App(a) if a.target.eq_ignore_ascii_case(&app.target));
+        if !self.items.iter().any(same) {
+            self.items.insert(at.min(self.items.len()), Item::App(app));
+        }
     }
 
     /// Takes a group apart and puts its apps back on the bar in its place.
@@ -209,6 +223,16 @@ mod tests {
         assert_eq!(config.items, vec![Item::App(app("a")), Item::App(app("b")), Item::App(app("c"))]);
         config.ungroup(0); // not a group: nothing happens
         assert_eq!(config.items.len(), 3);
+    }
+
+    #[test]
+    fn pins_only_once() {
+        let mut config = with_group();
+        config.pin(1, app("x"));
+        config.pin(0, app("X"));
+        config.pin(99, app("y"));
+        assert_eq!(config.items.len(), 4);
+        assert_eq!((&config.items[1], &config.items[3]), (&Item::App(app("x")), &Item::App(app("y"))));
     }
 
     #[test]

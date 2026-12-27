@@ -60,6 +60,8 @@ pub enum LiveView<'a> {
 pub struct Scene<'a> {
     pub slots: &'a [Slot],
     pub status: &'a Status,
+    /// There are notifications nobody has looked at yet.
+    pub news: bool,
     pub live: Vec<LiveView<'a>>,
     pub start: Option<&'a Picture>,
     pub wallpaper: Option<&'a Picture>,
@@ -178,6 +180,10 @@ impl Bar {
             }
         }
         self.paint_status(c, l, k, scene.status);
+        if scene.news {
+            let clock = l.clock();
+            c.fill(Rect::new(clock.right() - 7.0 * k, clock.y + 7.0 * k, 7.0 * k, 7.0 * k), 3.5 * k, ACCENT);
+        }
     }
 
     /// Hovered icons rise by 5 and grow by 8 percent.

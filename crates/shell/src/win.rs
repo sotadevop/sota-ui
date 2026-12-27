@@ -112,7 +112,20 @@ pub fn animations_on() -> bool {
 
 /// Opens a shortcut, exe, file or `shell:` address the same way a double click does.
 pub fn open(target: &str) -> bool {
+    // The file explorer is another copy of this program.
+    if target == crate::apps::FILES {
+        return open_files(None);
+    }
+    if std::path::Path::new(target).is_dir() {
+        return open_files(Some(target));
+    }
     run(target, None, None)
+}
+
+/// Opens our own file explorer.
+pub fn open_files(folder: Option<&str>) -> bool {
+    let Ok(program) = std::env::current_exe() else { return false };
+    std::process::Command::new(program).arg("--files").args(folder).spawn().is_ok()
 }
 
 pub fn open_as_admin(target: &str) -> bool {

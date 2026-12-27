@@ -1,7 +1,7 @@
 //! sotaUI: a taskbar for Windows 11 that wants to become a whole shell.
 //!
 //! Started without options it shows the taskbar. `--restore` brings the Windows taskbar back,
-//! `--quit` closes a running sotaUI, and `--guard` is used by sotaUI itself.
+//! `--quit` closes a running sotaUI, `--files` opens the file explorer, and `--guard` is used by sotaUI itself.
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
@@ -18,21 +18,33 @@ mod control;
 #[cfg(windows)]
 mod explorer;
 #[cfg(windows)]
+mod files;
+#[cfg(windows)]
+mod in_use;
+#[cfg(windows)]
 mod keys;
 #[cfg(windows)]
 mod layer;
 #[cfg(windows)]
 mod media;
 #[cfg(windows)]
+mod notices;
+#[cfg(windows)]
 mod paint;
 #[cfg(windows)]
 mod panel;
+#[cfg(windows)]
+mod preview;
+#[cfg(windows)]
+mod selection;
 #[cfg(windows)]
 mod status;
 #[cfg(windows)]
 mod tasks;
 #[cfg(windows)]
 mod thumbs;
+#[cfg(windows)]
+mod tray;
 #[cfg(windows)]
 mod ui;
 #[cfg(windows)]
@@ -77,6 +89,13 @@ mod app {
                 explorer::restore();
                 return Ok(());
             }
+            Some("--files") => {
+                let result = crate::files::run(options.get(1).map(String::as_str));
+                if let Err(problem) = &result {
+                    report("The file explorer could not be opened.", &problem.to_string());
+                }
+                return result;
+            }
             Some("--quit") => {
                 quit_running();
                 return Ok(());
@@ -87,7 +106,7 @@ mod app {
         std::panic::set_hook(Box::new(|info| {
             // The normal taskbar first, the explanation second.
             explorer::restore();
-            report(&info.to_string());
+            report(STOPPED, &info.to_string());
         }));
 
         // Only one sotaUI at a time. The name stays reserved until the process ends.
@@ -99,7 +118,7 @@ mod app {
         // Also after an error: the Windows taskbar must come back.
         explorer::restore();
         if let Err(problem) = &result {
-            report(&problem.to_string());
+            report(STOPPED, &problem.to_string());
         }
         result
     }
@@ -115,10 +134,12 @@ mod app {
         run(host)
     }
 
+    const STOPPED: &str = "sotaUI had to stop. The Windows taskbar is back.";
+
     /// Says what went wrong, instead of just disappearing.
-    fn report(problem: &str) {
+    fn report(what: &str, problem: &str) {
         let version = env!("CARGO_PKG_VERSION");
-        let text = format!("sotaUI had to stop. The Windows taskbar is back.\n\n{problem}\n\nVersion {version}");
+        let text = format!("{what}\n\n{problem}\n\nVersion {version}");
         // On a thread of its own: the message box would otherwise run sotaUI's windows again.
         let _ = std::thread::spawn(move || unsafe {
             MessageBoxW(None, PCWSTR(crate::win::wide(&text).as_ptr()), w!("sotaUI"), MB_ICONERROR | MB_SETFOREGROUND);

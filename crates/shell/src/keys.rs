@@ -1,4 +1,5 @@
-//! The keys sotaUI listens to: the Windows key alone, Alt+Tab, and Space in the file explorer.
+//! The keys sotaUI listens to: the Windows key alone, Windows+E, Alt+Tab, and Space in
+//! the file explorer.
 //!
 //! Windows only lets a program react to these with a keyboard hook. The hook sees every key, so
 //! this file is kept small and easy to check: nothing is stored or passed on except which of the
@@ -24,11 +25,13 @@ pub const SWITCH_DONE: usize = 6;
 pub const SWITCH_CANCEL: usize = 7;
 pub const PREVIEW: usize = 8;
 pub const PREVIEW_CLOSE: usize = 9;
+pub const FILES: usize = 10;
 
 /// What to listen to.
 pub const WINDOWS_KEY: u32 = 1;
 pub const ALT_TAB: u32 = 2;
 pub const SPACE: u32 = 4;
+pub const WINDOWS_E: u32 = 8;
 
 static WANTED: AtomicU32 = AtomicU32::new(0);
 static HOST: AtomicIsize = AtomicIsize::new(0);
@@ -163,6 +166,19 @@ fn taken(key: VIRTUAL_KEY, down: bool, alt: bool) -> bool {
         tell(if is_down(VK_SHIFT) { SWITCH_BACK } else { SWITCH_NEXT });
         return true;
     }
+    if key == VK_E
+        && wanted & WINDOWS_E != 0
+        && (is_down(VK_LWIN) || is_down(VK_RWIN))
+        && !alt
+        && !is_down(VK_CONTROL)
+        && !is_down(VK_SHIFT)
+    {
+        if !repeated {
+            press(&[(NOTHING, true), (NOTHING, false)]);
+            tell(FILES);
+        }
+        return true;
+    }
     if key == VK_ESCAPE && PREVIEW_OPEN.load(Relaxed) {
         tell(PREVIEW_CLOSE);
         return true;
@@ -187,8 +203,7 @@ fn taken(key: VIRTUAL_KEY, down: bool, alt: bool) -> bool {
 fn in_file_list() -> bool {
     unsafe {
         let front = GetForegroundWindow();
-        let class = win::class_name(front);
-        if !["CabinetWClass", "Progman", "WorkerW"].contains(&class.as_str()) {
+        if !crate::selection::shows_files(front) {
             return false;
         }
         let mut info = GUITHREADINFO { cbSize: size_of::<GUITHREADINFO>() as u32, ..Default::default() };

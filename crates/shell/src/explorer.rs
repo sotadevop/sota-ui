@@ -28,11 +28,21 @@ fn taskbars() -> Vec<HWND> {
     for class in [w!("Shell_TrayWnd"), w!("Shell_SecondaryTrayWnd")] {
         let mut after = None;
         while let Ok(hwnd) = unsafe { FindWindowExW(None, after, class, None) } {
-            out.push(hwnd);
+            // `tray.rs` has a window of the same name.
+            let mut process = 0;
+            unsafe { GetWindowThreadProcessId(hwnd, Some(&mut process)) };
+            if process != std::process::id() {
+                out.push(hwnd);
+            }
             after = Some(hwnd);
         }
     }
     out
+}
+
+/// Explorer's taskbar on the main screen.
+pub fn taskbar() -> Option<HWND> {
+    taskbars().first().copied()
 }
 
 fn message(kind: u32, state: isize) -> usize {

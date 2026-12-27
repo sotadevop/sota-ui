@@ -20,14 +20,24 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::*;
 
 const APPS_FOLDER: &str = "shell:AppsFolder\\";
+/// Our own file explorer, as it is saved in the settings, and its id in Windows.
+pub const FILES: &str = "sotaui:files";
+pub const FILES_ID: &str = "sotaUI.Files";
 const EXPLORER_ID: &str = "Microsoft.Windows.Explorer";
 
-fn explorer_exe() -> String {
+pub fn explorer_exe() -> String {
     format!("{}\\explorer.exe", std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into()))
+}
+
+pub fn files_app() -> App {
+    App { name: "Files".into(), target: FILES.into() }
 }
 
 /// Works out which app a pinned icon stands for.
 pub fn identity_of(target: &str) -> Identity {
+    if target == FILES {
+        return Identity::new(Some(FILES_ID), None);
+    }
     if let Some(id) = strip_prefix_ignore_case(target, APPS_FOLDER) {
         // Programs without an id of their own are in that list by the path of their shortcut.
         let exe = if is_packaged(id) { None } else { program_behind(target) };
@@ -105,6 +115,11 @@ pub fn app_of(hwnd: HWND) -> Option<(Identity, App)> {
         .and_then(|s| win::property(&s, &PKEY_AppUserModel_ID));
     let id = window_id.or(package_id);
     let identity = Identity::new(id.as_deref(), exe.as_deref());
+    // sotaUI's other windows are never on the bar, so this has to be the file explorer.
+    let own = std::env::current_exe().ok().and_then(|e| e.to_str().map(str::to_string));
+    if exe.is_some() && exe.as_ref().map(|e| e.to_lowercase()) == own.map(|o| o.to_lowercase()) {
+        return Some((Identity::new(Some(FILES_ID), None), files_app()));
+    }
     let target = match (&id, &exe) {
         (Some(id), _) if is_packaged(id) => format!("{APPS_FOLDER}{id}"),
         (_, Some(exe)) => exe.clone(),
@@ -176,6 +191,9 @@ pub fn load_icon(target: &str, size: i32, is_picture: bool) -> Option<Image> {
     if is_picture {
         return load_picture(Path::new(target), size as u32).map(|i| centered(&i));
     }
+    if target == FILES {
+        return embedded(include_bytes!("../res/files.png"), size as u32);
+    }
     // Development only: other icons, for a preview on a computer that has none of the apps.
     #[cfg(debug_assertions)]
     if let (Ok(folder), Some(name)) = (std::env::var("SOTAUI_DEMO_ICONS"), Path::new(target).file_stem()) {
@@ -206,6 +224,39 @@ fn shell_image(target: &str, size: i32) -> Option<Image> {
     image
 }
 
+/// The picture Windows has for a file: a photo, the first frame of a video, a document's cover.
+pub fn thumbnail(path: &str, size: i32) -> Option<Image> {
+    let path = win::wide(path);
+    let bitmap = unsafe {
+        let factory: IShellItemImageFactory = SHCreateItemFromParsingName(PCWSTR(path.as_ptr()), None).ok()?;
+        factory.GetImage(SIZE { cx: size, cy: size }, SIIGBF_THUMBNAILONLY).ok()?
+    };
+    let image = read_bitmap(bitmap);
+    unsafe {
+        let _ = DeleteObject(bitmap.into());
+    }
+    let mut image = image.filter(|i| i.pixels.iter().any(|b| *b != 0))?;
+    icon::normalize_alpha(&mut image);
+    Some(image)
+}
+
+/// "PNG File", "Text Document", in the user's language.
+pub fn file_type(path: &str) -> String {
+    let path = win::wide(path);
+    let mut info = SHFILEINFOW::default();
+    unsafe {
+        let size = size_of::<SHFILEINFOW>() as u32;
+        SHGetFileInfoW(
+            PCWSTR(path.as_ptr()),
+            FILE_ATTRIBUTE_NORMAL,
+            Some(&mut info),
+            size,
+            SHGFI_TYPENAME | SHGFI_USEFILEATTRIBUTES,
+        );
+    }
+    win::text(&info.szTypeName)
+}
+
 /// The old way to get an icon, for the rare file where the new one finds nothing.
 fn simple_icon(target: &str) -> Option<Image> {
     let path = win::wide(target);
@@ -213,14 +264,39 @@ fn simple_icon(target: &str) -> Option<Image> {
     unsafe {
         let size = size_of::<SHFILEINFOW>() as u32;
         SHGetFileInfoW(PCWSTR(path.as_ptr()), FILE_ATTRIBUTE_NORMAL, Some(&mut info), size, SHGFI_ICON | SHGFI_LARGEICON);
-        let mut parts = ICONINFO::default();
-        GetIconInfo(info.hIcon, &mut parts).ok()?;
-        let image = read_bitmap(parts.hbmColor);
-        let _ = DeleteObject(parts.hbmColor.into());
-        let _ = DeleteObject(parts.hbmMask.into());
+        let image = icon_image(info.hIcon);
         let _ = DestroyIcon(info.hIcon);
         image
     }
+}
+
+/// The picture in an icon, which may belong to another program.
+pub fn icon_image(from: HICON) -> Option<Image> {
+    unsafe {
+        let mut parts = ICONINFO::default();
+        GetIconInfo(from, &mut parts).ok()?;
+        let mut image = read_bitmap(parts.hbmColor);
+        // Old icons keep their see-through places in a second picture.
+        if let Some(image) = &mut image
+            && image.pixels.chunks_exact(4).all(|p| p[3] == 0)
+            && let Some(mask) = read_bitmap(parts.hbmMask)
+            && mask.pixels.len() >= image.pixels.len()
+        {
+            for (p, m) in image.pixels.chunks_exact_mut(4).zip(mask.pixels.chunks_exact(4)) {
+                p[3] = if m[0] == 0 { 255 } else { 0 };
+            }
+        }
+        let _ = DeleteObject(parts.hbmColor.into());
+        let _ = DeleteObject(parts.hbmMask.into());
+        if let Some(image) = &mut image {
+            icon::normalize_alpha(image);
+        }
+        image
+    }
+}
+
+pub fn exe_of(process: u32) -> Option<String> {
+    inspect(process).0
 }
 
 fn read_bitmap(bitmap: HBITMAP) -> Option<Image> {
@@ -258,9 +334,20 @@ pub fn load_picture(path: &Path, max: u32) -> Option<Image> {
     }
 }
 
+/// Reads a picture that is in memory.
+pub fn read_picture(from: &windows::Storage::Streams::IRandomAccessStream, max: u32) -> Option<Image> {
+    use windows::Win32::Graphics::Imaging::*;
+    use windows::Win32::System::WinRT::CreateStreamOverRandomAccessStream;
+    unsafe {
+        let stream: IStream = CreateStreamOverRandomAccessStream(from).ok()?;
+        let factory: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
+        let decoder = factory.CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand).ok()?;
+        decode(&factory, &decoder, max)
+    }
+}
+
 /// The silver sota logo at exactly `size` pixels, made from the next larger file.
 pub fn start_logo(size: u32) -> Option<Image> {
-    use windows::Win32::Graphics::Imaging::*;
     // One file for each usual display scale (100, 125, 150, 200, 250 and 300 percent).
     const FILES: [(u32, &[u8]); 7] = [
         (54, include_bytes!("../res/start/54.png")),
@@ -271,7 +358,11 @@ pub fn start_logo(size: u32) -> Option<Image> {
         (162, include_bytes!("../res/start/162.png")),
         (256, include_bytes!("../res/start/256.png")),
     ];
-    let file = FILES.iter().find(|f| f.0 >= size).unwrap_or(&FILES[6]).1;
+    embedded(FILES.iter().find(|f| f.0 >= size).unwrap_or(&FILES[6]).1, size)
+}
+
+fn embedded(file: &[u8], size: u32) -> Option<Image> {
+    use windows::Win32::Graphics::Imaging::*;
     unsafe {
         let factory: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
         let stream = factory.CreateStream().ok()?;

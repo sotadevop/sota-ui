@@ -300,6 +300,7 @@ fn all_apps() -> Vec<App> {
         let name = a.name.to_lowercase();
         !name.is_empty() && !name.contains("uninstall") && !name.contains("deinstall") && !a.target.contains("http")
     });
+    out.push(apps::files_app());
     out.sort_by_cached_key(|a| a.name.to_lowercase());
     out.dedup_by(|a, b| a.name == b.name && a.target.eq_ignore_ascii_case(&b.target));
     out

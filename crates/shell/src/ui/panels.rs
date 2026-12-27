@@ -47,6 +47,11 @@ impl Ui {
                 self.catalog.ask(Ask::Recent);
             }
             Shows::Chooser(_) => self.catalog.ask(Ask::Apps),
+            Shows::Calendar => {
+                self.seen_notice = self.notice_list.first().map(|n| n.id);
+                self.dirty = true;
+                self.notices.ask(notices::Ask::Refresh);
+            }
             Shows::Quick => {
                 self.control
                     .get_or_insert_with(|| Control::new(poster(self.host, WM_CONTROLS)))
@@ -55,7 +60,7 @@ impl Ui {
             _ => {}
         }
         let place = match shows {
-            Shows::Search | Shows::Switcher => Place::Middle,
+            Shows::Search | Shows::Switcher | Shows::Preview => Place::Middle,
             Shows::Start => Place::Above(self.anchor(Some(Part::Start))),
             Shows::Quick => Place::Above(self.anchor(Some(Part::Status))),
             Shows::Calendar => Place::Above(self.anchor(Some(Part::Clock))),
@@ -122,7 +127,7 @@ impl Ui {
             }
             Shows::Quick => {
                 let song = self.song.as_ref();
-                views::quick(&self.controls, &self.status, crate::control::is_dark(), song, 0)
+                views::quick(&self.controls, &self.status, crate::control::is_dark(), song, self.tray.len())
             }
             Shows::Calendar => {
                 let today = status::today();
@@ -136,10 +141,11 @@ impl Ui {
                     title: words.title,
                     date: words.date,
                     names: words.names,
-                    notices: &[],
+                    notices: &self.notice_list,
                     timer: self.time_left(),
                 })
             }
+            Shows::Preview => self.peek_content(s.first)?,
             Shows::Switcher => {
                 let s = self.switching.as_ref()?;
                 views::switcher(&s.windows, s.chosen, self.screen.width() as f32 / self.screen.scale)
@@ -211,6 +217,7 @@ impl Ui {
             Some(old) => old.before,
             None => unsafe { GetForegroundWindow() },
         };
+        self.peek_over(shows);
         self.hide_tip();
         if matches!(place, Place::Above(_)) {
             self.reveal();
@@ -253,8 +260,9 @@ impl Ui {
         let _ = unsafe { DwmFlush() };
         let behind = Surface::screenshot(x, top, room_width, room_height)
             .and_then(|i| self.painter.picture(&glass::frost(&i, 34.0 * scale, 1.7)));
-        // The switcher is worked with the keys held down, so it leaves the keyboard where it is.
-        let kind = if shows == Shows::Switcher { Kind::Bar } else { Kind::Panel };
+        // The switcher is worked with the keys held down, and the preview with the arrow keys in
+        // the list of files, so both leave the keyboard where it is.
+        let kind = if matches!(shows, Shows::Switcher | Shows::Preview) { Kind::Bar } else { Kind::Panel };
         let (Ok(layer), Ok(shadow)) = (Layer::new(kind), Shadow::new()) else { return };
         let hwnd = layer.hwnd;
         let opened = Instant::now();
@@ -320,8 +328,10 @@ impl Ui {
 
     /// Pictures that panels ask for by name.
     pub(super) fn named_picture(&self, name: &str) -> Option<Picture> {
-        if name == "song" {
-            return self.art.clone();
+        match name {
+            "song" => return self.art.clone(),
+            "preview" => return self.peek.picture.clone(),
+            _ => {}
         }
         self.icons.borrow().get(name).cloned().flatten()
     }
@@ -351,6 +361,29 @@ impl Ui {
         if self.panel.as_ref().is_some_and(|p| matches!(p.shows, Shows::Start | Shows::Search | Shows::Chooser(_))) {
             self.update_panel();
         }
+    }
+
+    pub(super) fn take_tray(&mut self) {
+        self.tray = tray::icons();
+        let mut pictures = self.icons.borrow_mut();
+        pictures.retain(|name, _| !name.starts_with("tray:"));
+        for (i, icon) in self.tray.iter().enumerate() {
+            let picture = icon.image.as_ref().and_then(|image| self.painter.picture(image));
+            pictures.insert(format!("tray:{i}"), picture);
+        }
+        drop(pictures);
+        self.update_if(Shows::Quick);
+    }
+
+    pub(super) fn take_notices(&mut self) {
+        while let Ok(list) = self.notices.lists.try_recv() {
+            self.notice_list = list;
+        }
+        if self.panel.as_ref().is_some_and(|p| p.shows == Shows::Calendar) {
+            self.seen_notice = self.notice_list.first().map(|n| n.id);
+            self.update_panel();
+        }
+        self.dirty = true;
     }
 
     pub(super) fn take_controls(&mut self) {
@@ -423,6 +456,20 @@ impl Ui {
                 if over != p.over {
                     p.over = over;
                     p.settled = false;
+                    let tray = over.map(|i| &p.content.parts[i]).and_then(|part| match part.look {
+                        panel::Look::Tray(i) => Some((i, part.rect)),
+                        _ => None,
+                    });
+                    let (left, top) = (p.x, p.y);
+                    let name = tray.and_then(|(i, r)| Some((tray::name(self.tray.get(i)?), r)));
+                    match name.filter(|n| !n.0.is_empty()) {
+                        Some((name, r)) => {
+                            let at = |v: f32| (v * scale) as i32;
+                            self.show_words(&name, left + at(r.center_x()), top + at(r.y));
+                        }
+                        None => self.hide_tip(),
+                    }
+                    let Some(p) = &mut self.panel else { return };
                     // In a list of results the mouse chooses, like the arrow keys do.
                     if let (true, Some(i)) = (p.has_results(), over)
                         && let panel::Look::Found(..) = &p.content.parts[i].look
@@ -473,6 +520,7 @@ impl Ui {
                         let text = p.state.text.clone();
                         views::last_row(self.apps_like(&text).len(), views::ALL_ROWS)
                     }
+                    Shows::Preview => return self.scroll_preview(up),
                     Shows::Picker(_) if p.state.tab == IconTab::Symbol => panel::glyph_rows(&p.state.text),
                     _ => return,
                 };
@@ -599,6 +647,11 @@ impl Ui {
                 self.open_menu(Some(Part::Item(group)), entries, Place::Above(self.anchor(Some(Part::Item(group)))));
             }
             (Shows::Start, panel::Look::App(app)) => self.app_menu(app),
+            (Shows::Quick, panel::Look::Tray(i)) => {
+                if let Some(icon) = self.tray.get(i) {
+                    tray::click(icon, true);
+                }
+            }
             (Shows::Start | Shows::Search, panel::Look::Found(f, _)) => match f.sort {
                 Sort::App => self.app_menu(f.app),
                 Sort::File | Sort::Folder => {

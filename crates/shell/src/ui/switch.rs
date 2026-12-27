@@ -23,6 +23,9 @@ impl Ui {
                     self.open(Shows::Start);
                 }
             }
+            keys::FILES => _ = win::open(apps::FILES),
+            keys::PREVIEW => self.toggle_preview(),
+            keys::PREVIEW_CLOSE => self.close_preview(),
             keys::SWITCH_DONE => self.switch(true),
             keys::SWITCH_CANCEL => self.switch(false),
             keys::SWITCH_NEXT | keys::SWITCH_BACK | keys::SWITCH_DOWN | keys::SWITCH_UP => self.step_switcher(what),

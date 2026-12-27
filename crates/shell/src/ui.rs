@@ -4,13 +4,16 @@ use crate::apps::{self, Loader};
 use crate::bar::{Bar, LiveView, START_INSET, Scene, Slot, paint_item};
 use crate::catalog::{Ask, Catalog, Found};
 use crate::control::{Control, Controls};
+use crate::in_use::{self, InUse};
 use crate::layer::*;
 use crate::media::{Order, Player, Song};
+use crate::notices::{self, Notices};
 use crate::paint::*;
 use crate::panel::{self, Action, Content, Drawer, Entry, IconTab, Setting, Slider};
 use crate::status::{self, Status};
+use crate::views::Notice;
 use crate::win::{self, Screen};
-use crate::{autostart, explorer, keys, tasks};
+use crate::{autostart, explorer, keys, tasks, tray};
 use sotaui_core::config::*;
 use sotaui_core::drag::{self, Drop};
 use sotaui_core::glass::{self, Image};
@@ -34,6 +37,7 @@ use windows::core::*;
 mod actions;
 mod hide;
 mod panels;
+mod peek;
 mod switch;
 
 const TIMER_CLOCK: usize = 1;
@@ -44,6 +48,7 @@ const TIMER_HIDE: usize = 5;
 const TIMER_EDGE: usize = 6;
 const TIMER_COUNT: usize = 7;
 const TIMER_SWITCH: usize = 8;
+const TIMER_PREVIEW: usize = 9;
 const HOTKEY_SEARCH: i32 = 1;
 
 struct Window {
@@ -66,6 +71,7 @@ enum Shows {
     Quick,
     Calendar,
     Switcher,
+    Preview,
 }
 
 /// Where a panel opens.
@@ -170,9 +176,18 @@ pub struct Ui {
     recent: Vec<Found>,
     /// Made when the quick settings open for the first time.
     control: Option<Control>,
+    tray: Vec<tray::Icon>,
+    notices: Notices,
+    /// Newest first.
+    notice_list: Vec<Notice>,
+    /// The newest one the user has seen.
+    seen_notice: Option<u32>,
     controls: Controls,
     user: String,
     switching: Option<switch::Switching>,
+    peek: peek::Peek,
+    in_use: InUse,
+    in_use_news: std::sync::mpsc::Receiver<InUse>,
     /// An almost invisible line at the bottom of the screen that brings the bar back.
     edge: Layer,
     /// 0 when the bar is on the screen, 1 when it is out of view.
@@ -243,9 +258,16 @@ impl Ui {
             apps: Default::default(),
             recent: Vec::new(),
             control: None,
+            tray: Vec::new(),
+            notices: Notices::new(poster(host, WM_NOTICES)),
+            notice_list: Vec::new(),
+            seen_notice: None,
             controls: Controls::default(),
             user: win::user_name(),
             switching: None,
+            peek: peek::Peek::new(host),
+            in_use: InUse::default(),
+            in_use_news: in_use::watch(poster(host, WM_IN_USE)),
             edge: Layer::new(Kind::Bar)?,
             away: 0.0,
             hidden: false,
@@ -277,6 +299,14 @@ impl Ui {
             ui.config.items.extend(pins);
             ui.config.pins_imported = true;
         }
+        if !ui.config.files_added {
+            // Next to the icon of Windows' explorer, or first.
+            let explorer = Identity::new(None, Some(&apps::explorer_exe()));
+            let is_explorer = |i: &Item| matches!(i, Item::App(a) if apps::identity_of(&a.target).matches(&explorer));
+            let at = ui.config.items.iter().position(is_explorer).map_or(0, |i| i + 1);
+            ui.config.pin(at, apps::files_app());
+            ui.config.files_added = true;
+        }
         ui.save();
         ui.status = ui.reader.read();
         ui.load_wallpaper();
@@ -284,6 +314,8 @@ impl Ui {
         ui.reserve_space();
         ui.refresh_windows();
         keys::start(host);
+        tray::start(host);
+        ui.notices.ask(notices::Ask::Refresh);
         ui.set_keys();
         // Long enough to see where the bar goes.
         ui.last_use = Instant::now() + Duration::from_secs(2);
@@ -500,6 +532,7 @@ impl Ui {
         Scene {
             slots: &self.slots,
             status: &self.status,
+            news: self.notice_list.first().is_some_and(|n| Some(n.id) != self.seen_notice),
             live: self.live.iter().map(|l| self.live_view(*l)).collect(),
             start: self.start.as_ref(),
             wallpaper: self.wallpaper.as_ref(),
@@ -590,7 +623,9 @@ impl Ui {
         let before = std::mem::replace(&mut self.button_down, down);
         let pressed = down && !before;
         let mut point = POINT::default();
+        // The preview stays while other files are clicked; `peek.rs` closes it.
         if pressed
+            && self.panel.as_ref().is_some_and(|p| p.shows != Shows::Preview)
             && unsafe { GetCursorPos(&mut point) }.is_ok()
             && !self.is_ours(unsafe { GetAncestor(WindowFromPoint(point), GA_ROOT) })
         {
@@ -603,6 +638,7 @@ impl Ui {
         if self.panel.as_ref().is_some_and(|p| matches!(p.shows, Shows::Start | Shows::Search)) {
             self.catalog.ask(Ask::Forget);
         }
+        self.peek_over(Shows::Start);
         if let Some(p) = self.panel.take()
             && give_back_keyboard
             && unsafe { GetForegroundWindow() } == p.layer.hwnd
@@ -884,8 +920,8 @@ impl Ui {
                 (Some(Live::Song), Some(s)) if s.artist.is_empty() => s.title.clone(),
                 (Some(Live::Song), Some(s)) => format!("{}, {}", s.title, s.artist),
                 (Some(Live::Timer), _) => "Timer".into(),
-                (Some(Live::Microphone), _) => "An app is using the microphone".into(),
-                (Some(Live::Camera), _) => "An app is using the camera".into(),
+                (Some(Live::Microphone), _) => format!("Microphone in use by {}", self.in_use.microphone.join(", ")),
+                (Some(Live::Camera), _) => format!("Camera in use by {}", self.in_use.camera.join(", ")),
                 _ => return self.hide_tip(),
             },
             Part::Status => {
@@ -901,6 +937,13 @@ impl Ui {
     }
 
     fn show_tip(&mut self, part: Part, text: &str, above: f32) {
+        let x = self.bar_left() + (self.anchor(Some(part)) * self.screen.scale) as i32;
+        self.show_words(text, x, self.bar_y - (above * self.screen.scale) as i32);
+        self.tip_for = Some((part, text.to_string()));
+    }
+
+    /// Shows a line of text, centred above this place on the screen.
+    fn show_words(&mut self, text: &str, x: i32, y: i32) {
         const FONT: Font = font(14.0, 600, Align::Center);
         let scale = self.screen.scale;
         let width = (self.painter.text_width(text, FONT) + 28.0).min(420.0);
@@ -911,10 +954,9 @@ impl Ui {
             c.edge_light(area, 10.0, 0.3, 0.12);
             c.text(text, area.inset(8.0), FONT, TEXT);
         });
-        let x = self.bar_left() + (self.anchor(Some(part)) * scale) as i32 - size.0 / 2;
-        let x = x.min(self.screen.full.right - size.0 - 8).max(self.screen.full.left + 8);
-        self.tip.show(x, self.bar_y - size.1 - (above * scale) as i32, 1.0);
-        self.tip_for = Some((part, text.to_string()));
+        let x = (x - size.0 / 2).min(self.screen.full.right - size.0 - 8).max(self.screen.full.left + 8);
+        self.tip.show(x, y - size.1, 1.0);
+        self.tip.raise();
     }
 
     fn hide_tip(&mut self) {
@@ -929,7 +971,8 @@ impl Ui {
 
     pub fn handle(&mut self, m: Message) {
         // SotaHub asks the bar to close before it updates or removes sotaUI.
-        if m.id == WM_CLOSE && m.hwnd == self.bar_layer.hwnd {
+        // While the bar is out of view, the line at the edge gets that message.
+        if m.id == WM_CLOSE && (m.hwnd == self.bar_layer.hwnd || m.hwnd == self.edge.hwnd) {
             self.quit = true;
         } else if m.hwnd == self.bar_layer.hwnd {
             self.handle_bar(m);
@@ -1031,13 +1074,23 @@ impl Ui {
             WM_FOUND => self.take_answers(),
             WM_CONTROLS => self.take_controls(),
             WM_KEYS => self.key_pressed(m.w),
+            WM_TRAY => self.take_tray(),
+            WM_NOTICES => self.take_notices(),
             WM_THUMBS => self.take_thumbs(),
+            WM_PREVIEW => self.take_preview(),
+            WM_IN_USE => {
+                while let Ok(now) = self.in_use_news.try_recv() {
+                    self.in_use = now;
+                }
+                self.arrange();
+            }
             WM_HOTKEY => self.toggle_search(),
             WM_STATUS | WM_POWERBROADCAST => self.refresh_status(),
             WM_TASKS => self.refresh_windows_soon(),
             WM_TIMER => match m.w {
                 TIMER_CLOCK => {
                     self.refresh_status();
+                    self.notices.ask(notices::Ask::Refresh);
                     unsafe {
                         SetTimer(Some(self.host), TIMER_CLOCK, status::until_next_minute(), None);
                     }
@@ -1053,6 +1106,7 @@ impl Ui {
                 TIMER_EDGE => self.edge_reached(),
                 TIMER_COUNT => self.count_down(),
                 TIMER_SWITCH => self.show_switcher(),
+                TIMER_PREVIEW => self.follow_selection(),
                 TIMER_TIP => {
                     unsafe {
                         let _ = KillTimer(Some(self.host), TIMER_TIP);

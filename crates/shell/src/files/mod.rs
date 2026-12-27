@@ -1,0 +1,971 @@
+//! The file explorer: our own window around the list of files that is part of Windows.
+//!
+//! It runs as a separate process (`sotaui.exe --files`). The list loads extensions of other
+//! programs, for example for the right-click menu, and if one of them crashes, the taskbar must
+//! not go down with it.
+//!
+//! Windows calls the window's message function again while a menu is open, a file is being
+//! dragged, or a folder is loading. So nothing in here keeps a `RefCell` borrowed while it calls
+//! something that could do that.
+
+mod look;
+mod tab;
+
+use crate::apps::{self, Loader};
+use crate::paint::*;
+use crate::selection;
+use crate::win;
+use look::{Do, Part, Scene};
+use sotaui_core::address;
+use sotaui_core::config::App;
+use sotaui_core::layout::Rect;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::rc::Rc;
+use tab::Tab;
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Dwm::*;
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
+use windows::Win32::Storage::FileSystem::GetLogicalDrives;
+use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
+use windows::Win32::System::Diagnostics::Debug::MessageBeep;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
+use windows::Win32::System::SystemServices::MK_CONTROL;
+use windows::Win32::UI::Controls::*;
+use windows::Win32::UI::HiDpi::*;
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::Shell::PropertiesSystem::*;
+use windows::Win32::UI::Shell::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::*;
+
+const CLASS: PCWSTR = w!("sotaUI files");
+const FRAME: PCWSTR = w!("sotaUI tab");
+const THIS_PC: &str = "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}";
+const RECYCLE_BIN: &str = "::{645FF040-5081-101B-9F08-00AA002F954E}";
+
+const WM_ICONS: u32 = WM_APP + 1;
+const WM_MOVED: u32 = WM_APP + 2;
+const TIMER_FOOT: usize = 1;
+const TIMER_RENAME: usize = 2;
+
+const FIELD_COLOR: COLORREF = COLORREF(0x0048_3830);
+
+pub enum Event {
+    /// The list was made again and has to be coloured.
+    View,
+    Arrived(IShellItem),
+    Failed,
+}
+
+struct Files {
+    window: HWND,
+    painter: Painter,
+    surface: RefCell<Option<Surface>>,
+    scale: Cell<f32>,
+    tabs: RefCell<Vec<Rc<Tab>>>,
+    current: Cell<usize>,
+    places: RefCell<Vec<App>>,
+    folders: Cell<usize>,
+    parts: RefCell<Vec<Part>>,
+    over: Cell<Option<usize>>,
+    front: Cell<bool>,
+    foot: RefCell<String>,
+    address: HWND,
+    search: HWND,
+    font: Cell<HFONT>,
+    field: HBRUSH,
+    typing_address: Cell<bool>,
+    icons: RefCell<HashMap<String, Option<Picture>>>,
+    loader: Loader,
+    new_folder: RefCell<Option<std::path::PathBuf>>,
+}
+
+thread_local!(static FILES: RefCell<Option<Rc<Files>>> = const { RefCell::new(None) });
+
+fn files() -> Option<Rc<Files>> {
+    FILES.with(|f| f.try_borrow().ok().and_then(|f| f.clone()))
+}
+
+pub fn run(start: Option<&str>) -> Result<()> {
+    unsafe {
+        OleInitialize(None)?;
+        tab::prefer_dark();
+        let _ = SetCurrentProcessExplicitAppUserModelID(&HSTRING::from(apps::FILES_ID));
+        let instance = GetModuleHandleW(None)?.into();
+        let cursor = LoadCursorW(None, IDC_ARROW)?;
+        for (name, procedure) in
+            [(CLASS, window_procedure as WNDPROC_), (FRAME, frame_procedure as _), (selection::HOLDER, holder_procedure as _)]
+        {
+            let class = WNDCLASSW {
+                lpfnWndProc: Some(procedure),
+                hInstance: instance,
+                hCursor: cursor,
+                hIcon: LoadIconW(Some(instance), PCWSTR(1 as _)).unwrap_or_default(),
+                lpszClassName: name,
+                ..Default::default()
+            };
+            if RegisterClassW(&class) == 0 {
+                return Err(Error::from_thread());
+            }
+        }
+        let window = CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            CLASS,
+            w!("Files"),
+            WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            None,
+            None,
+            Some(instance),
+            None,
+        )?;
+        let files = Rc::new(Files::new(window)?);
+        FILES.with(|f| *f.borrow_mut() = Some(files.clone()));
+        files.set_up(start);
+        let mut message = MSG::default();
+        while GetMessageW(&mut message, None, 0, 0).0 > 0 {
+            if files.takes(&message) {
+                continue;
+            }
+            let _ = TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+        FILES.with(|f| f.borrow_mut().take());
+        drop(files);
+        OleUninitialize();
+    }
+    Ok(())
+}
+
+/// Called by the list of a tab.
+fn reported(frame: isize, event: Event) {
+    let Some(files) = files() else { return };
+    let tab = files.tabs.borrow().iter().find(|t| t.frame.0 as isize == frame).cloned();
+    let Some(tab) = tab else { return };
+    match event {
+        Event::View => tab.darken(),
+        Event::Arrived(item) => {
+            tab.arrived(item);
+            tab.darken();
+            unsafe {
+                let _ = PostMessageW(Some(files.window), WM_MOVED, WPARAM(0), LPARAM(0));
+            }
+        }
+        Event::Failed => {
+            tab.failed();
+            unsafe {
+                let _ = MessageBeep(MB_ICONWARNING);
+            }
+        }
+    }
+}
+
+#[allow(non_camel_case_types)]
+type WNDPROC_ = unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT;
+
+impl Files {
+    fn new(window: HWND) -> Result<Self> {
+        let host = window.0 as isize;
+        let ready = move || unsafe {
+            let _ = PostMessageW(Some(HWND(host as _)), WM_ICONS, WPARAM(0), LPARAM(0));
+        };
+        unsafe {
+            let edit = |visible: WINDOW_STYLE| {
+                let style = WS_CHILD | visible | WINDOW_STYLE(ES_AUTOHSCROLL as u32);
+                CreateWindowExW(WINDOW_EX_STYLE(0), w!("EDIT"), None, style, 0, 0, 0, 0, Some(window), None, None, None)
+            };
+            let address = edit(WINDOW_STYLE(0))?;
+            let search = edit(WS_VISIBLE)?;
+            let _ = SHAutoComplete(address, SHACF_FILESYS_DIRS | SHACF_AUTOSUGGEST_FORCE_ON);
+            SendMessageW(search, EM_SETCUEBANNER, Some(WPARAM(1)), Some(LPARAM(w!("Search this folder").0 as isize)));
+            for edit in [address, search] {
+                tab::allow_dark(edit);
+                let _ = SetWindowTheme(edit, w!("DarkMode_CFD"), PCWSTR::null());
+            }
+            CreateWindowExW(WINDOW_EX_STYLE(0), selection::HOLDER, None, WS_CHILD, 0, 0, 0, 0, Some(window), None, None, None)?;
+            Ok(Self {
+                window,
+                painter: Painter::new()?,
+                surface: Default::default(),
+                scale: Cell::new(GetDpiForWindow(window).max(96) as f32 / 96.0),
+                tabs: Default::default(),
+                current: Cell::new(0),
+                places: Default::default(),
+                folders: Cell::new(0),
+                parts: Default::default(),
+                over: Cell::new(None),
+                front: Cell::new(true),
+                foot: Default::default(),
+                address,
+                search,
+                font: Default::default(),
+                field: CreateSolidBrush(FIELD_COLOR),
+                typing_address: Cell::new(false),
+                icons: Default::default(),
+                loader: Loader::new(ready),
+                new_folder: Default::default(),
+            })
+        }
+    }
+
+    fn set_up(self: &Rc<Self>, start: Option<&str>) {
+        unsafe {
+            // The bar tells windows of this program apart from its own by this id.
+            if let Ok(store) = SHGetPropertyStoreForWindow::<IPropertyStore>(self.window) {
+                let _ = store.SetValue(&PKEY_AppUserModel_ID, &PROPVARIANT::from(apps::FILES_ID));
+            }
+            tab::allow_dark(self.window);
+            let on = BOOL(1);
+            let _ = DwmSetWindowAttribute(self.window, DWMWA_USE_IMMERSIVE_DARK_MODE, &on as *const _ as _, 4);
+            let border = COLORREF(0x0052_4238);
+            let _ = DwmSetWindowAttribute(self.window, DWMWA_BORDER_COLOR, &border as *const _ as _, 4);
+            // Applies the frame from WM_NCCALCSIZE, and gives the window a useful size.
+            let k = self.scale.get();
+            let area = win::Screen::main().full;
+            let (w, h) = ((1120.0 * k) as i32, (720.0 * k) as i32);
+            let (w, h) = (w.min(area.right - area.left - 40), h.min(area.bottom - area.top - 80));
+            let _ = SetWindowPos(self.window, None, 0, 0, w, h, SWP_NOMOVE | SWP_NOZORDER | SWP_FRAMECHANGED);
+            self.set_font();
+        }
+        self.load_places();
+        self.open_tab(start.and_then(item).or_else(|| item(THIS_PC)));
+        unsafe {
+            let _ = ShowWindow(self.window, SW_SHOWNORMAL);
+            let _ = SetForegroundWindow(self.window);
+            SetTimer(Some(self.window), TIMER_FOOT, 400, None);
+        }
+        if let Some(tab) = self.tab() {
+            tab.focus();
+        }
+    }
+
+    // ---------------------------------------------------------------- tabs and places
+
+    fn tab(&self) -> Option<Rc<Tab>> {
+        self.tabs.borrow().get(self.current.get()).cloned()
+    }
+
+    fn open_tab(&self, item: Option<IShellItem>) {
+        let place = self.list_place();
+        let frame = unsafe {
+            let (w, h) = (place.right - place.left, place.bottom - place.top);
+            let style = WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS;
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                FRAME,
+                None,
+                style,
+                place.left,
+                place.top,
+                w,
+                h,
+                Some(self.window),
+                None,
+                None,
+                None,
+            )
+        };
+        let Some(tab) = frame.ok().and_then(|f| Tab::new(f, reported).ok()) else { return };
+        self.tabs.borrow_mut().push(tab.clone());
+        let last = self.tabs.borrow().len() - 1;
+        self.show_tab(last);
+        if let Some(item) = item {
+            tab.go(&item);
+        }
+    }
+
+    fn show_tab(&self, index: usize) {
+        let Some(next) = self.tabs.borrow().get(index).cloned() else { return };
+        let before = self.tab();
+        self.current.set(index);
+        self.end_address();
+        unsafe {
+            let _ = ShowWindow(next.frame, SW_SHOW);
+            if let Some(before) = before.filter(|b| b.frame != next.frame) {
+                let _ = ShowWindow(before.frame, SW_HIDE);
+            }
+            let _ = SetWindowTextW(self.search, w!(""));
+        }
+        self.moved();
+        next.focus();
+    }
+
+    fn close_tab(&self, index: usize) {
+        if self.tabs.borrow().len() < 2 {
+            unsafe {
+                let _ = PostMessageW(Some(self.window), WM_CLOSE, WPARAM(0), LPARAM(0));
+            }
+            return;
+        }
+        let closed = self.tabs.borrow_mut().remove(index);
+        let current = self.current.get();
+        let next = if index < current || current == self.tabs.borrow().len() { current - 1 } else { current };
+        self.current.set(next);
+        self.show_tab(next);
+        closed.close();
+    }
+
+    /// The folders on the left: the ones pinned in Windows' explorer, and the drives.
+    fn load_places(&self) {
+        let mut places = pinned();
+        if places.is_empty() {
+            for id in [
+                &FOLDERID_Desktop,
+                &FOLDERID_Downloads,
+                &FOLDERID_Documents,
+                &FOLDERID_Pictures,
+                &FOLDERID_Music,
+                &FOLDERID_Videos,
+            ] {
+                if let Some(path) = win::known_folder(id).and_then(|p| p.to_str().map(str::to_string)) {
+                    places.push(apps::from_path(&path));
+                }
+            }
+        }
+        if let Ok(cloud) = std::env::var("OneDrive")
+            && !places.iter().any(|p| p.target.eq_ignore_ascii_case(&cloud))
+        {
+            places.push(apps::from_path(&cloud));
+        }
+        places.push(apps::from_path(RECYCLE_BIN));
+        self.folders.set(places.len());
+        let drives = unsafe { GetLogicalDrives() };
+        for i in 0..26u8 {
+            if drives & 1 << i != 0 {
+                places.push(apps::from_path(&format!("{}:\\", (b'A' + i) as char)));
+            }
+        }
+        *self.places.borrow_mut() = places;
+    }
+
+    /// The current tab shows something else now.
+    fn moved(&self) {
+        if let Some(tab) = self.tab() {
+            let title = tab.title.borrow().clone();
+            unsafe {
+                let _ = SetWindowTextW(self.window, &HSTRING::from(if title.is_empty() { "Files" } else { &title }));
+            }
+        }
+        self.count();
+        self.arrange();
+    }
+
+    /// "12 items, 2 selected"
+    fn count(&self) {
+        let text = self.tab().and_then(|t| t.view()).map(|view| unsafe {
+            let all = view.ItemCount(SVGIO_ALLVIEW).unwrap_or(0);
+            let chosen = view.ItemCount(SVGIO_SELECTION).unwrap_or(0);
+            let items = if all == 1 { "1 item".to_string() } else { format!("{all} items") };
+            if chosen > 0 { format!("{items}, {chosen} selected") } else { items }
+        });
+        let text = text.unwrap_or_default();
+        if *self.foot.borrow() != text {
+            *self.foot.borrow_mut() = text;
+            self.arrange();
+        }
+    }
+
+    // ---------------------------------------------------------------- places and drawing
+
+    fn size(&self) -> (f32, f32) {
+        let mut all = RECT::default();
+        unsafe {
+            let _ = GetClientRect(self.window, &mut all);
+        }
+        (all.right as f32 / self.scale.get(), all.bottom as f32 / self.scale.get())
+    }
+
+    fn pixels(&self, r: Rect) -> RECT {
+        let k = self.scale.get();
+        let at = |v: f32| (v * k).round() as i32;
+        RECT { left: at(r.x), top: at(r.y), right: at(r.right()), bottom: at(r.bottom()) }
+    }
+
+    fn list_place(&self) -> RECT {
+        let (w, h) = self.size();
+        self.pixels(look::list(w, h))
+    }
+
+    fn set_font(&self) {
+        unsafe {
+            let font = CreateFontW(
+                -(14.0 * self.scale.get()).round() as i32,
+                0,
+                0,
+                0,
+                400,
+                0,
+                0,
+                0,
+                DEFAULT_CHARSET,
+                OUT_DEFAULT_PRECIS,
+                CLIP_DEFAULT_PRECIS,
+                CLEARTYPE_QUALITY,
+                0,
+                w!("Segoe UI Variable Text"),
+            );
+            for edit in [self.address, self.search] {
+                SendMessageW(edit, WM_SETFONT, Some(WPARAM(font.0 as usize)), Some(LPARAM(1)));
+            }
+            let _ = DeleteObject(self.font.replace(font).into());
+        }
+    }
+
+    /// Puts the child windows where they belong after the window changed its size.
+    fn resized(&self) {
+        let (w, _) = self.size();
+        let place = |hwnd, r: RECT| unsafe {
+            let _ = SetWindowPos(hwnd, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+        };
+        let text = |r: Rect, left: f32| Rect::new(r.x + left, r.center_y() - 10.0, (r.w - left - 12.0).max(0.0), 20.0);
+        place(self.address, self.pixels(text(look::address(w), 12.0)));
+        place(self.search, self.pixels(text(look::search(w), 36.0)));
+        let list = self.list_place();
+        let tabs = self.tabs.borrow().clone();
+        for tab in tabs {
+            place(tab.frame, list);
+            tab.resize();
+        }
+        self.arrange();
+    }
+
+    fn arrange(&self) {
+        let (width, height) = self.size();
+        let tabs: Vec<App> = self
+            .tabs
+            .borrow()
+            .iter()
+            .map(|t| {
+                let target = t.here().and_then(|i| parsing_name(&i)).unwrap_or_else(|| THIS_PC.into());
+                App { name: t.title.borrow().clone(), target }
+            })
+            .collect();
+        let tab = self.tab();
+        let crumbs: Vec<String> =
+            tab.as_ref().map(|t| t.crumbs.borrow().iter().map(|c| c.0.clone()).collect()).unwrap_or_default();
+        let here = tabs.get(self.current.get()).map(|t| t.target.clone()).unwrap_or_default();
+        let places = self.places.borrow();
+        let parts = look::arrange(
+            &Scene {
+                width,
+                height,
+                maximized: unsafe { IsZoomed(self.window) }.as_bool(),
+                tabs: &tabs,
+                current: self.current.get(),
+                crumbs: &crumbs,
+                back: tab.as_ref().is_some_and(|t| t.can_go(-1)),
+                forward: tab.as_ref().is_some_and(|t| t.can_go(1)),
+                up: tab.as_ref().is_some_and(|t| t.has_parent()),
+                can_add: tab.as_ref().is_some_and(|t| !t.path.borrow().is_empty()),
+                open: places.iter().position(|p| p.target.eq_ignore_ascii_case(&here)),
+                places: &places,
+                folders: self.folders.get(),
+                foot: &self.foot.borrow(),
+                typing_address: self.typing_address.get(),
+            },
+            &self.painter,
+        );
+        *self.parts.borrow_mut() = parts;
+        self.redraw();
+    }
+
+    fn redraw(&self) {
+        unsafe {
+            let _ = InvalidateRect(Some(self.window), None, false);
+        }
+    }
+
+    fn paint(&self) {
+        let mut paint = PAINTSTRUCT::default();
+        let dc = unsafe { BeginPaint(self.window, &mut paint) };
+        let (w, h) = self.size();
+        let k = self.scale.get();
+        let (pw, ph) = ((w * k).round() as i32, (h * k).round() as i32);
+        let mut surface = self.surface.borrow_mut();
+        if surface.as_ref().is_none_or(|s| (s.width, s.height) != (pw.max(1), ph.max(1))) {
+            *surface = Surface::new(pw, ph).ok();
+        }
+        if let Some(surface) = surface.as_ref() {
+            let icon = |c: &Canvas, app: &App, r: Rect| self.paint_icon(c, app, r);
+            let _ = self.painter.draw(surface, k, |c| {
+                look::paint(c, (w, h), &self.parts.borrow(), self.over.get(), self.front.get(), &icon);
+            });
+            unsafe {
+                let _ = BitBlt(dc, 0, 0, pw, ph, Some(surface.dc()), 0, 0, SRCCOPY);
+            }
+        }
+        unsafe {
+            let _ = EndPaint(self.window, &paint);
+        }
+    }
+
+    fn paint_icon(&self, c: &Canvas, app: &App, r: Rect) {
+        let key = app.target.to_lowercase();
+        let known = self.icons.borrow().get(&key).cloned();
+        match known {
+            Some(Some(icon)) => c.picture(&icon, r, 0.0, 1.0),
+            Some(None) => {}
+            None => {
+                self.icons.borrow_mut().insert(key.clone(), None);
+                self.loader.load(&key, &app.target, (32.0 * self.scale.get()) as i32, false);
+            }
+        }
+    }
+
+    fn take_icons(&self) {
+        while let Ok((key, image)) = self.loader.done.try_recv() {
+            let picture = image.and_then(|i| self.painter.picture(&i));
+            self.icons.borrow_mut().insert(key, picture);
+        }
+        self.redraw();
+    }
+
+    // ---------------------------------------------------------------- mouse
+
+    fn hit(&self, x: i32, y: i32) -> Option<(usize, Do)> {
+        let k = self.scale.get();
+        let (x, y) = (x as f32 / k, y as f32 / k);
+        self.parts.borrow().iter().enumerate().find_map(|(i, p)| p.action.filter(|_| p.rect.contains(x, y)).map(|a| (i, a)))
+    }
+
+    fn hover(&self, over: Option<usize>) {
+        if self.over.replace(over) != over {
+            self.redraw();
+        }
+    }
+
+    /// Which part of the window's frame is at this place on the screen.
+    fn frame_part(&self, x: i32, y: i32) -> Option<u32> {
+        let mut p = POINT { x, y };
+        unsafe {
+            let _ = ScreenToClient(self.window, &mut p);
+        }
+        let k = self.scale.get();
+        let action = self.hit(p.x, p.y).map(|h| h.1);
+        // Windows 11 shows its window layouts over whatever says that it is the maximize button.
+        if action == Some(Do::Maximize) {
+            return Some(HTMAXBUTTON);
+        }
+        if p.y < (5.0 * k) as i32 && !unsafe { IsZoomed(self.window) }.as_bool() {
+            return Some(HTTOP);
+        }
+        (action.is_none() && p.y < (look::TITLE * k) as i32).then_some(HTCAPTION)
+    }
+
+    fn act(&self, action: Do, new_tab: bool) {
+        let Some(tab) = self.tab() else { return };
+        match action {
+            Do::Back => tab.travel(-1),
+            Do::Forward => tab.travel(1),
+            Do::Up => tab.up(),
+            Do::Refresh => {
+                self.load_places();
+                unsafe {
+                    if let Some(view) = tab.view().and_then(|v| v.cast::<IShellView>().ok()) {
+                        let _ = view.Refresh();
+                    }
+                }
+                self.arrange();
+            }
+            Do::NewFolder => self.new_folder(),
+            Do::View => self.view_menu(&tab),
+            Do::Address => self.start_address(),
+            Do::Crumb(i) => {
+                let target = tab.crumbs.borrow().get(i).map(|c| c.1.clone());
+                self.go(&tab, target, new_tab);
+            }
+            Do::Place(i) => {
+                let target = self.places.borrow().get(i).and_then(|p| item(&p.target));
+                self.go(&tab, target, new_tab);
+            }
+            Do::Tab(i) if new_tab => self.close_tab(i),
+            Do::Tab(i) => self.show_tab(i),
+            Do::CloseTab(i) => self.close_tab(i),
+            Do::NewTab => self.open_tab(item(THIS_PC)),
+            Do::Minimize => unsafe {
+                let _ = ShowWindow(self.window, SW_MINIMIZE);
+            },
+            Do::Maximize => unsafe {
+                let zoomed = IsZoomed(self.window).as_bool();
+                let _ = ShowWindow(self.window, if zoomed { SW_RESTORE } else { SW_MAXIMIZE });
+            },
+            Do::Close => unsafe {
+                let _ = PostMessageW(Some(self.window), WM_CLOSE, WPARAM(0), LPARAM(0));
+            },
+        }
+    }
+
+    fn go(&self, tab: &Tab, target: Option<IShellItem>, new_tab: bool) {
+        match target {
+            Some(target) if new_tab => self.open_tab(Some(target)),
+            Some(target) => {
+                tab.go(&target);
+                tab.focus();
+            }
+            None => unsafe {
+                let _ = MessageBeep(MB_ICONWARNING);
+            },
+        }
+    }
+
+    fn view_menu(&self, tab: &Tab) {
+        let Some(view) = tab.view() else { return };
+        let kinds = [
+            (w!("Extra large icons"), FVM_ICON, 256),
+            (w!("Large icons"), FVM_ICON, 96),
+            (w!("Medium icons"), FVM_ICON, 48),
+            (w!("List"), FVM_LIST, 16),
+            (w!("Details"), FVM_DETAILS, 16),
+            (w!("Tiles"), FVM_TILE, 48),
+        ];
+        unsafe {
+            let (mut mode, mut size) = (FVM_AUTO, 0);
+            let _ = view.GetViewModeAndIconSize(&mut mode, &mut size);
+            let Ok(menu) = CreatePopupMenu() else { return };
+            for (i, (name, kind, large)) in kinds.iter().enumerate() {
+                let now = *kind == mode && (*kind != FVM_ICON || *large == size);
+                let _ = AppendMenuW(menu, if now { MF_CHECKED } else { MF_STRING }, i + 1, *name);
+            }
+            let (w, _) = self.size();
+            let mut p = POINT { x: self.pixels(look::address(w)).right, y: self.pixels(look::address(w)).bottom };
+            p.x += (44.0 * self.scale.get()) as i32;
+            let _ = ClientToScreen(self.window, &mut p);
+            let chosen = TrackPopupMenu(menu, TPM_RETURNCMD, p.x, p.y + 6, None, self.window, None);
+            let _ = DestroyMenu(menu);
+            if let Some((_, kind, size)) = (chosen.0 as usize).checked_sub(1).and_then(|i| kinds.get(i)) {
+                let _ = view.SetViewModeAndIconSize(*kind, *size);
+            }
+        }
+    }
+
+    fn new_folder(&self) {
+        let Some(tab) = self.tab() else { return };
+        if let Some(path) = tab.new_folder() {
+            *self.new_folder.borrow_mut() = Some(path);
+            unsafe {
+                // The list needs a moment to notice it.
+                SetTimer(Some(self.window), TIMER_RENAME, 300, None);
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- typing
+
+    fn start_address(&self) {
+        let path = self.tab().map(|t| t.path.borrow().clone()).unwrap_or_default();
+        self.typing_address.set(true);
+        self.arrange();
+        unsafe {
+            let _ = SetWindowTextW(self.address, &HSTRING::from(path));
+            let _ = ShowWindow(self.address, SW_SHOW);
+            let _ = SetFocus(Some(self.address));
+            SendMessageW(self.address, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
+        }
+    }
+
+    fn end_address(&self) {
+        if self.typing_address.replace(false) {
+            unsafe {
+                let _ = ShowWindow(self.address, SW_HIDE);
+            }
+            self.arrange();
+        }
+    }
+
+    fn entered(&self, edit: HWND) {
+        let Some(tab) = self.tab() else { return };
+        let text = win::title(edit).trim().to_string();
+        if text.is_empty() {
+            return;
+        }
+        if edit == self.address {
+            // "%appdata%" and the like.
+            let mut long = [0u16; 2048];
+            let short = win::wide(&text);
+            unsafe {
+                windows::Win32::System::Environment::ExpandEnvironmentStringsW(PCWSTR(short.as_ptr()), Some(&mut long));
+            }
+            let path = win::text(&long);
+            // A path to a file opens the file.
+            if std::path::Path::new(&path).is_file() {
+                win::open(&path);
+                self.end_address();
+            } else if let Some(target) = item(&path) {
+                self.end_address();
+                self.go(&tab, Some(target), false);
+            } else {
+                self.go(&tab, None, false);
+            }
+        } else {
+            // Searching again looks in the same folder, not in the results.
+            let crumbs = tab.crumbs.borrow().clone();
+            let folder = crumbs.iter().rev().find_map(|c| file_path(&c.1));
+            let folder = folder.or_else(|| std::env::var("USERPROFILE").ok()).unwrap_or_default();
+            self.go(&tab, item(&address::search(&text, &folder)), false);
+        }
+    }
+
+    /// Keys for the whole window, before the list gets them. Returns whether it was one.
+    fn takes(&self, m: &MSG) -> bool {
+        if m.message == WM_XBUTTONUP && (m.hwnd == self.window || unsafe { IsChild(self.window, m.hwnd) }.as_bool()) {
+            self.act(if m.wParam.0 >> 16 & 0xffff == 1 { Do::Back } else { Do::Forward }, false);
+            return true;
+        }
+        if !matches!(m.message, WM_KEYDOWN | WM_SYSKEYDOWN | WM_KEYUP | WM_SYSKEYUP) {
+            return false;
+        }
+        let Some(tab) = self.tab() else { return false };
+        let key = VIRTUAL_KEY(m.wParam.0 as u16);
+        let own_edit = m.hwnd == self.address || m.hwnd == self.search;
+        if matches!(m.message, WM_KEYDOWN | WM_SYSKEYDOWN) {
+            let held = |k: VIRTUAL_KEY| unsafe { GetKeyState(k.0 as i32) } < 0;
+            match (key, held(VK_CONTROL), held(VK_MENU), held(VK_SHIFT)) {
+                (VK_LEFT, false, true, _) => self.act(Do::Back, false),
+                (VK_RIGHT, false, true, _) => self.act(Do::Forward, false),
+                (VK_UP, false, true, _) => self.act(Do::Up, false),
+                (VK_T, true, false, false) => self.act(Do::NewTab, false),
+                (VK_W, true, false, false) => self.close_tab(self.current.get()),
+                (VK_N, true, false, false) => _ = win::open(apps::FILES),
+                (VK_N, true, false, true) => self.new_folder(),
+                (VK_L, true, false, false) | (VK_D, false, true, false) | (VK_F4, false, false, false) => self.start_address(),
+                (VK_F, true, false, false) | (VK_E, true, false, false) | (VK_F3, false, false, false) => unsafe {
+                    let _ = SetFocus(Some(self.search));
+                    SendMessageW(self.search, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
+                },
+                (VK_TAB, true, false, back) => {
+                    let count = self.tabs.borrow().len();
+                    self.show_tab((self.current.get() + if back { count - 1 } else { 1 }) % count);
+                }
+                (VK_RETURN, ..) if own_edit => self.entered(m.hwnd),
+                (VK_ESCAPE, ..) if own_edit => {
+                    self.end_address();
+                    unsafe {
+                        let _ = SetWindowTextW(self.search, w!(""));
+                    }
+                    tab.focus();
+                }
+                // In the list, but not while a file is being renamed.
+                (VK_BACK, false, false, false) if !own_edit && win::class_name(m.hwnd) != "Edit" => self.act(Do::Back, false),
+                _ => return !own_edit && tab.takes_key(m),
+            }
+            return true;
+        }
+        !own_edit && tab.takes_key(m)
+    }
+
+    // ---------------------------------------------------------------- messages
+
+    fn handle(&self, id: u32, w: WPARAM, l: LPARAM) -> Option<isize> {
+        let (x, y) = ((l.0 & 0xffff) as i16 as i32, (l.0 >> 16 & 0xffff) as i16 as i32);
+        match id {
+            WM_PAINT => self.paint(),
+            WM_ERASEBKGND => return Some(1),
+            WM_SIZE if w.0 as u32 != SIZE_MINIMIZED => self.resized(),
+            WM_ACTIVATE => {
+                self.front.set(w.0 & 0xffff != 0);
+                self.redraw();
+                return None;
+            }
+            WM_SETFOCUS => {
+                if let Some(tab) = self.tab() {
+                    tab.focus();
+                }
+            }
+            WM_MOUSEMOVE => {
+                self.hover(self.hit(x, y).map(|h| h.0));
+                let mut track = TRACKMOUSEEVENT {
+                    cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE,
+                    hwndTrack: self.window,
+                    ..Default::default()
+                };
+                unsafe {
+                    let _ = TrackMouseEvent(&mut track);
+                }
+            }
+            WM_MOUSELEAVE | WM_NCMOUSELEAVE => self.hover(None),
+            WM_NCMOUSEMOVE => {
+                let button = self.parts.borrow().iter().position(|p| p.action == Some(Do::Maximize));
+                self.hover(button.filter(|_| w.0 as u32 == HTMAXBUTTON));
+                return None;
+            }
+            // Without this, Windows would draw its own old button here.
+            WM_NCLBUTTONDOWN if w.0 as u32 == HTMAXBUTTON => {}
+            WM_NCLBUTTONUP if w.0 as u32 == HTMAXBUTTON => self.act(Do::Maximize, false),
+            WM_LBUTTONUP | WM_MBUTTONUP => {
+                let action = self.hit(x, y).map(|h| h.1);
+                if self.typing_address.get() && action != Some(Do::Address) {
+                    self.end_address();
+                }
+                if let Some(action) = action {
+                    self.act(action, id == WM_MBUTTONUP || w.0 as u32 & MK_CONTROL.0 != 0);
+                }
+            }
+            WM_ICONS => self.take_icons(),
+            WM_MOVED => self.moved(),
+            WM_TIMER if w.0 == TIMER_FOOT => {
+                if self.front.get() {
+                    self.count();
+                }
+            }
+            WM_TIMER if w.0 == TIMER_RENAME => {
+                unsafe {
+                    let _ = KillTimer(Some(self.window), TIMER_RENAME);
+                }
+                let path = self.new_folder.borrow_mut().take();
+                if let (Some(tab), Some(path)) = (self.tab(), path) {
+                    tab.focus();
+                    tab.rename(&path);
+                }
+            }
+            WM_DEVICECHANGE => {
+                self.load_places();
+                self.arrange();
+            }
+            WM_CTLCOLOREDIT => {
+                let dc = HDC(w.0 as _);
+                unsafe {
+                    SetTextColor(dc, COLORREF(0x00fa_f4f1));
+                    SetBkColor(dc, FIELD_COLOR);
+                }
+                return Some(self.field.0 as isize);
+            }
+            WM_GETMINMAXINFO => {
+                let k = self.scale.get();
+                unsafe {
+                    (*(l.0 as *mut MINMAXINFO)).ptMinTrackSize = POINT { x: (700.0 * k) as i32, y: (420.0 * k) as i32 };
+                }
+            }
+            WM_DPICHANGED => {
+                self.scale.set((w.0 & 0xffff) as f32 / 96.0);
+                self.icons.borrow_mut().clear();
+                self.set_font();
+                unsafe {
+                    let r = &*(l.0 as *const RECT);
+                    let (w, h) = (r.right - r.left, r.bottom - r.top);
+                    let _ = SetWindowPos(self.window, None, r.left, r.top, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+                }
+            }
+            WM_DESTROY => {
+                let tabs = std::mem::take(&mut *self.tabs.borrow_mut());
+                tabs.iter().for_each(|t| t.close());
+                unsafe {
+                    PostQuitMessage(0);
+                }
+            }
+            _ => return None,
+        }
+        Some(0)
+    }
+}
+
+impl Drop for Files {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = DeleteObject(self.font.get().into());
+            let _ = DeleteObject(self.field.into());
+        }
+    }
+}
+
+unsafe extern "system" fn window_procedure(hwnd: HWND, id: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    unsafe {
+        // The window has no title bar of its own: the space goes to the tabs. The borders on the
+        // other sides stay, because Windows uses them to change the size.
+        if id == WM_NCCALCSIZE && w.0 != 0 {
+            let r = &mut (*(l.0 as *mut NCCALCSIZE_PARAMS)).rgrc[0];
+            let top = r.top;
+            DefWindowProcW(hwnd, id, w, l);
+            // A maximized window is a little larger than the screen on every side.
+            let dpi = GetDpiForWindow(hwnd);
+            let edge = GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+            r.top = top + if IsZoomed(hwnd).as_bool() { edge } else { 0 };
+            return LRESULT(0);
+        }
+        let Some(files) = files() else { return DefWindowProcW(hwnd, id, w, l) };
+        if id == WM_NCHITTEST {
+            let usual = DefWindowProcW(hwnd, id, w, l);
+            let (x, y) = ((l.0 & 0xffff) as i16 as i32, (l.0 >> 16 & 0xffff) as i16 as i32);
+            let ours = if usual.0 as u32 == HTCLIENT { files.frame_part(x, y) } else { None };
+            return ours.map_or(usual, |part| LRESULT(part as isize));
+        }
+        match files.handle(id, w, l) {
+            Some(answer) => LRESULT(answer),
+            None => DefWindowProcW(hwnd, id, w, l),
+        }
+    }
+}
+
+/// The frame around a tab's list only fills itself with the background colour.
+unsafe extern "system" fn frame_procedure(hwnd: HWND, id: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    unsafe {
+        if id == WM_ERASEBKGND {
+            let mut all = RECT::default();
+            let _ = GetClientRect(hwnd, &mut all);
+            let brush = CreateSolidBrush(COLORREF(0x0028_1c17));
+            FillRect(HDC(w.0 as _), &all, brush);
+            let _ = DeleteObject(brush.into());
+            return LRESULT(1);
+        }
+        DefWindowProcW(hwnd, id, w, l)
+    }
+}
+
+/// Tells the preview which file is selected; see `selection.rs`.
+unsafe extern "system" fn holder_procedure(hwnd: HWND, id: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if id != WM_GETTEXT || w.0 == 0 {
+        return unsafe { DefWindowProcW(hwnd, id, w, l) };
+    }
+    let path = files().and_then(|f| f.tab()).and_then(|t| t.view()).and_then(|v| selection::in_view(&v)).unwrap_or_default();
+    let mut text: Vec<u16> = path.encode_utf16().take(w.0 - 1).collect();
+    let length = text.len();
+    text.push(0);
+    // Windows made this place, and takes the text over to the program that asked.
+    unsafe { std::ptr::copy_nonoverlapping(text.as_ptr(), l.0 as *mut u16, text.len()) };
+    LRESULT(length as isize)
+}
+
+fn item(address: &str) -> Option<IShellItem> {
+    let address = win::wide(address);
+    unsafe { SHCreateItemFromParsingName(PCWSTR(address.as_ptr()), None).ok() }
+}
+
+fn parsing_name(item: &IShellItem) -> Option<String> {
+    unsafe { item.GetDisplayName(SIGDN_DESKTOPABSOLUTEPARSING).ok().and_then(|t| win::take(t)) }
+}
+
+fn file_path(item: &IShellItem) -> Option<String> {
+    unsafe { item.GetDisplayName(SIGDN_FILESYSPATH).ok().and_then(|t| win::take(t)) }
+}
+
+/// The folders pinned under "Quick access" in Windows' own explorer.
+fn pinned() -> Vec<App> {
+    const QUICK_ACCESS: &str = "shell:::{679f85cb-0220-4080-b29b-5540cc05aab6}";
+    let mut out = Vec::new();
+    unsafe {
+        let mut is_pinned = PROPERTYKEY::default();
+        let Some(folder) = item(QUICK_ACCESS) else { return out };
+        if PSGetPropertyKeyFromName(w!("System.Home.IsPinned"), &mut is_pinned).is_err() {
+            return out;
+        }
+        let Ok(items) = folder.BindToHandler::<_, IEnumShellItems>(None, &BHID_EnumItems) else { return out };
+        loop {
+            let mut next = [None];
+            if items.Next(&mut next, None).is_err() {
+                break;
+            }
+            let [Some(item)] = next else { break };
+            let pinned = item.cast::<IShellItem2>().and_then(|i| i.GetBool(&is_pinned)).is_ok_and(|p| p.as_bool());
+            if pinned && let (Some(path), Ok(name)) = (file_path(&item), item.GetDisplayName(SIGDN_NORMALDISPLAY)) {
+                out.push(App { name: win::take(name).unwrap_or_default(), target: path });
+            }
+        }
+    }
+    out
+}

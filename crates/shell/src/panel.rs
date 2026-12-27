@@ -10,6 +10,7 @@ use sotaui_core::config::{App, BarLayout, Group, GroupIcon, SearchKeys};
 use sotaui_core::glyphs;
 use sotaui_core::layout::Rect;
 use sotaui_core::symbols;
+use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum IconTab {
@@ -74,6 +75,7 @@ pub enum Action {
     SearchKeys(SearchKeys),
     Dismiss(u32),
     DismissAll,
+    ClosePreview,
     /// A click on the icon of a background app.
     Tray(usize),
 }
@@ -107,6 +109,7 @@ pub enum Setting {
     AutoHide,
     WindowsKey,
     AltTab,
+    WindowsE,
     Preview,
 }
 
@@ -170,7 +173,12 @@ pub enum Look {
     /// Shows how far a list is scrolled.
     Bar,
     Tray(usize),
+    /// Lines of a text file, and the first one to show.
+    Lines(Arc<Vec<String>>, usize),
 }
+
+/// The height of a line in the text preview.
+pub const LINE: f32 = 19.0;
 
 /// Everything a panel cannot draw by itself.
 pub struct Drawer<'a> {
@@ -584,6 +592,20 @@ impl Content {
                     }
                 }
                 Look::Bar => c.fill(r, 2.0, white(0.3)),
+                Look::Lines(lines, first) => {
+                    c.fill(r, 10.0, rgb(0x0d111b, 0.72));
+                    let shown = ((r.h - 20.0) / LINE) as usize;
+                    // Room for the largest line number.
+                    let digits = lines.len().to_string().len().max(3) as f32;
+                    let side = digits * 7.6 + 14.0;
+                    for (i, line) in lines.iter().enumerate().skip(*first).take(shown) {
+                        let y = r.y + 10.0 + LINE * (i - first) as f32;
+                        let number = Font { face: Face::Mono, ..font(13.0, 400, Align::Right) };
+                        c.text(&(i + 1).to_string(), Rect::new(r.x, y, side, LINE), number, rgb(0x8b95a8, 0.75));
+                        let place = Rect::new(r.x + side + 16.0, y, r.w - side - 28.0, LINE);
+                        c.text(line, place, Font { face: Face::Mono, ..font(13.5, 400, Align::Left) }, TEXT);
+                    }
+                }
                 Look::Tray(index) => {
                     if hot {
                         c.fill(r, 9.0, white(0.14));

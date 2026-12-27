@@ -1,0 +1,254 @@
+//! Where everything in the file explorer's window is, and how it looks. The list of files itself
+//! is drawn by Windows.
+
+use crate::paint::*;
+use sotaui_core::config::App;
+use sotaui_core::layout::Rect;
+use sotaui_core::symbols;
+
+pub const TITLE: f32 = 44.0;
+pub const TOOLS: f32 = 50.0;
+pub const SIDE: f32 = 212.0;
+pub const FOOT: f32 = 28.0;
+const WINDOW_BUTTON: f32 = 46.0;
+const SEARCH_WIDTH: f32 = 230.0;
+
+const REFRESH: &str = "M19 12a7 7 0 1 1-2.2-5.1M19.5 4v4h-4";
+const MINIMIZE: &str = "M7 12h10";
+const MAXIMIZE: &str = "M7.5 7.5h9v9h-9z";
+const RESTORE: &str = "M7 9.5h7.5V17H7zM9.5 9.5V7H17v7.5h-2.5";
+const VIEW: &str = "M5 5h5.5v5.5H5zM13.5 5H19v5.5h-5.5zM5 13.5h5.5V19H5zM13.5 13.5H19V19h-5.5z";
+const NEW_FOLDER: &str = "M3 18V7a1 1 0 0 1 1-1h5l2 2.5h8a1 1 0 0 1 1 1V11M3 18a1 1 0 0 0 1 1h8M18 14v7M14.5 17.5h7";
+const CHEVRON: &str = "M10 8l4 4l-4 4";
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Do {
+    Back,
+    Forward,
+    Up,
+    Refresh,
+    NewFolder,
+    View,
+    /// Lets the user type a path.
+    Address,
+    Crumb(usize),
+    Place(usize),
+    Tab(usize),
+    CloseTab(usize),
+    NewTab,
+    Minimize,
+    Maximize,
+    Close,
+}
+
+#[derive(Clone, Debug)]
+pub enum Look {
+    Tool(&'static str, bool),
+    WindowButton(&'static str),
+    Field,
+    Crumb(String, bool),
+    Place(App, bool),
+    Section(&'static str),
+    Tab(App, String, bool),
+    Small(&'static str),
+    SearchSign,
+    Foot(String),
+}
+
+#[derive(Clone, Debug)]
+pub struct Part {
+    pub rect: Rect,
+    pub look: Look,
+    pub action: Option<Do>,
+}
+
+/// Everything the window needs to know to be drawn. Sizes are in design pixels.
+pub struct Scene<'a> {
+    pub width: f32,
+    pub height: f32,
+    pub maximized: bool,
+    pub tabs: &'a [App],
+    pub current: usize,
+    pub crumbs: &'a [String],
+    pub back: bool,
+    pub forward: bool,
+    pub up: bool,
+    pub can_add: bool,
+    /// The places on the left. The first list is without a heading.
+    pub places: &'a [App],
+    /// The number of places that are not drives.
+    pub folders: usize,
+    /// The place that is open.
+    pub open: Option<usize>,
+    pub foot: &'a str,
+    pub typing_address: bool,
+}
+
+const CRUMB_FONT: Font = font(14.0, 400, Align::Center);
+
+/// The list of files.
+pub fn list(width: f32, height: f32) -> Rect {
+    Rect::new(SIDE, TITLE + TOOLS, width - SIDE - 8.0, height - TITLE - TOOLS - FOOT)
+}
+
+pub fn address(width: f32) -> Rect {
+    let left = 12.0 + 4.0 * 36.0 + 8.0;
+    Rect::new(left, TITLE + 7.0, search(width).x - left - 88.0, 36.0)
+}
+
+pub fn search(width: f32) -> Rect {
+    let w = SEARCH_WIDTH.min(width * 0.25);
+    Rect::new(width - w - 12.0, TITLE + 7.0, w, 36.0)
+}
+
+pub fn arrange(s: &Scene, painter: &Painter) -> Vec<Part> {
+    let mut out: Vec<Part> = Vec::new();
+    let mut add = |rect, look, action| out.push(Part { rect, look, action });
+
+    let maximize = if s.maximized { RESTORE } else { MAXIMIZE };
+    let buttons = [(MINIMIZE, Do::Minimize), (maximize, Do::Maximize), (symbols::CROSS, Do::Close)];
+    for (i, (symbol, action)) in buttons.into_iter().enumerate() {
+        let r = Rect::new(s.width - WINDOW_BUTTON * (3 - i) as f32, 0.0, WINDOW_BUTTON, TITLE - 8.0);
+        add(r, Look::WindowButton(symbol), Some(action));
+    }
+    // Some of the title stays free to move the window with.
+    let room = s.width - 3.0 * WINDOW_BUTTON - 12.0 - 40.0 - 60.0;
+    let wide = (room / s.tabs.len().max(1) as f32).clamp(60.0, 220.0);
+    for (i, app) in s.tabs.iter().enumerate() {
+        let r = Rect::new(12.0 + wide * i as f32, 8.0, wide - 4.0, TITLE - 8.0);
+        if s.tabs.len() > 1 && wide > 90.0 {
+            let close = Rect::new(r.right() - 30.0, r.center_y() - 12.0, 24.0, 24.0);
+            add(close, Look::Small(symbols::CROSS), Some(Do::CloseTab(i)));
+        }
+        add(r, Look::Tab(app.clone(), app.name.clone(), i == s.current), Some(Do::Tab(i)));
+    }
+    let r = Rect::new(14.0 + wide * s.tabs.len() as f32, 10.0, 30.0, 30.0);
+    add(r, Look::Small(symbols::PLUS), Some(Do::NewTab));
+
+    let tools = [
+        (symbols::LEFT, s.back, Do::Back),
+        (symbols::RIGHT, s.forward, Do::Forward),
+        (symbols::UP, s.up, Do::Up),
+        (REFRESH, true, Do::Refresh),
+    ];
+    for (i, (symbol, on, action)) in tools.into_iter().enumerate() {
+        let r = Rect::new(12.0 + 36.0 * i as f32, TITLE + 8.0, 34.0, 34.0);
+        add(r, Look::Tool(symbol, on), on.then_some(action));
+    }
+    let field = address(s.width);
+    for (i, (symbol, on, action)) in [(NEW_FOLDER, s.can_add, Do::NewFolder), (VIEW, true, Do::View)].into_iter().enumerate() {
+        let r = Rect::new(field.right() + 8.0 + 36.0 * i as f32, TITLE + 8.0, 34.0, 34.0);
+        add(r, Look::Tool(symbol, on), on.then_some(action));
+    }
+    if !s.typing_address {
+        // The innermost folders matter most, so the outer ones are left out when it gets tight.
+        let widths: Vec<f32> = s.crumbs.iter().map(|c| painter.text_width(c, CRUMB_FONT).min(180.0) + 18.0).collect();
+        let mut first = 0;
+        let whole = |first: usize| widths[first..].iter().map(|w| w + 14.0).sum::<f32>();
+        while first + 1 < widths.len() && whole(first) > field.w - 40.0 {
+            first += 1;
+        }
+        let mut x = field.x + 6.0;
+        for (i, crumb) in s.crumbs.iter().enumerate().skip(first) {
+            let w = widths[i].min(field.right() - x - 6.0);
+            let last = i + 1 == s.crumbs.len();
+            add(Rect::new(x, field.y + 4.0, w, field.h - 8.0), Look::Crumb(crumb.clone(), last), Some(Do::Crumb(i)));
+            x += w + 14.0;
+        }
+    }
+    add(field, Look::Field, Some(Do::Address));
+    let field = search(s.width);
+    add(Rect::new(field.x + 10.0, field.center_y() - 9.0, 18.0, 18.0), Look::SearchSign, None);
+    add(field, Look::Field, None);
+
+    let mut y = TITLE + TOOLS + 2.0;
+    for (i, place) in s.places.iter().enumerate() {
+        if i == s.folders {
+            add(Rect::new(20.0, y + 8.0, SIDE - 32.0, 26.0), Look::Section("This PC"), None);
+            y += 36.0;
+        }
+        if y + 34.0 > s.height - 8.0 {
+            break;
+        }
+        add(Rect::new(8.0, y, SIDE - 16.0, 34.0), Look::Place(place.clone(), s.open == Some(i)), Some(Do::Place(i)));
+        y += 36.0;
+    }
+    add(Rect::new(SIDE + 8.0, s.height - FOOT, 400.0, FOOT), Look::Foot(s.foot.into()), None);
+    out
+}
+
+pub fn paint(
+    c: &Canvas,
+    (width, height): (f32, f32),
+    parts: &[Part],
+    over: Option<usize>,
+    front: bool,
+    icon: &dyn Fn(&Canvas, &App, Rect),
+) {
+    c.fill_gradient(Rect::new(0.0, 0.0, width, height), 0.0, rgb(0x232b3c, 1.0), rgb(0x151a25, 1.0));
+    // In the order they are clicked, the first one is on top; so they are drawn the other way.
+    for (i, p) in parts.iter().enumerate().rev() {
+        let r = p.rect;
+        let hot = over == Some(i);
+        match &p.look {
+            Look::Tool(symbol, on) => {
+                if hot {
+                    c.fill(r, 9.0, white(0.12));
+                }
+                c.symbol(symbol, r.inset(7.0), 24.0, if *on { TEXT } else { rgb(0xcdd5e3, 0.3) }, 1.9);
+            }
+            Look::WindowButton(symbol) => {
+                if hot {
+                    let color = if p.action == Some(Do::Close) { rgb(0xd8354a, 1.0) } else { white(0.12) };
+                    c.fill(r, 0.0, color);
+                }
+                let place = Rect::new(r.center_x() - 9.0, r.center_y() - 9.0, 18.0, 18.0);
+                c.symbol(symbol, place, 24.0, if front || hot { TEXT } else { rgb(0xcdd5e3, 0.5) }, 1.6);
+            }
+            Look::Field => {
+                // The same colour as the text fields inside, which Windows draws.
+                c.fill(r, 10.0, rgb(0x303848, 1.0));
+                c.outline(r, 10.0, white(0.07), 1.0);
+            }
+            Look::Crumb(text, last) => {
+                if hot {
+                    c.fill(r, 7.0, white(0.12));
+                }
+                c.text(text, r.inset(2.0), CRUMB_FONT, if *last { TEXT } else { TEXT_SOFT });
+                if !last {
+                    c.symbol(CHEVRON, Rect::new(r.right() - 1.0, r.center_y() - 8.0, 16.0, 16.0), 24.0, rgb(0xcdd5e3, 0.6), 1.8);
+                }
+            }
+            Look::Place(app, open) => {
+                if *open || hot {
+                    c.fill(r, 9.0, white(if *open { 0.13 } else { 0.07 }));
+                }
+                if *open {
+                    c.fill(Rect::new(r.x, r.center_y() - 8.0, 3.0, 16.0), 1.5, ACCENT);
+                }
+                icon(c, app, Rect::new(r.x + 12.0, r.center_y() - 10.0, 20.0, 20.0));
+                c.text(&app.name, Rect::new(r.x + 42.0, r.y, r.w - 50.0, r.h), font(14.0, 400, Align::Left), TEXT);
+            }
+            Look::Section(text) => c.text(text, r, font(12.0, 600, Align::Left), TEXT_SOFT),
+            Look::Tab(app, name, current) => {
+                if *current {
+                    c.fill(r, 9.0, white(0.13));
+                } else if hot {
+                    c.fill(r, 9.0, white(0.07));
+                }
+                icon(c, app, Rect::new(r.x + 11.0, r.center_y() - 9.0, 18.0, 18.0));
+                let color = if *current && front { TEXT } else { TEXT_SOFT };
+                c.text(name, Rect::new(r.x + 37.0, r.y, r.w - 68.0, r.h), font(13.0, 600, Align::Left), color);
+            }
+            Look::Small(symbol) => {
+                if hot {
+                    c.fill(r, 7.0, white(0.16));
+                }
+                let place = Rect::new(r.center_x() - 7.5, r.center_y() - 7.5, 15.0, 15.0);
+                c.symbol(symbol, place, 24.0, TEXT_SOFT, 2.2);
+            }
+            Look::SearchSign => c.symbol(symbols::SEARCH, r, 24.0, TEXT_SOFT, 2.0),
+            Look::Foot(text) => c.text(text, r, font(12.0, 400, Align::Left), TEXT_SOFT),
+        }
+    }
+}

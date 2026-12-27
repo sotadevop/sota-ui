@@ -5,12 +5,13 @@ use crate::catalog::{Found, Sort};
 use crate::control::Controls;
 use crate::media::Song;
 use crate::paint::Align;
-use crate::panel::{Action, Content, Look, Part, Slider, Switch, part, scroll_bar};
+use crate::panel::{Action, Content, LINE, Look, Part, Slider, Switch, part, scroll_bar};
 use crate::status::Status;
 use sotaui_core::calendar::{self, Day};
 use sotaui_core::config::{App, Group};
 use sotaui_core::layout::Rect;
 use sotaui_core::symbols;
+use std::sync::Arc;
 
 fn text(text: impl Into<String>, size: f32, weight: i32, align: Align, soft: bool) -> Look {
     Look::Text(text.into(), size, weight, align, soft)
@@ -377,6 +378,70 @@ pub fn month(m: &Month) -> Content {
         }
     }
     Content { width, height: y + 48.0, radius: 18.0, parts }
+}
+
+// -------------------------------------------------------------------- file preview
+
+pub enum Inside {
+    /// The picture has the name "preview".
+    Picture,
+    Lines(Arc<Vec<String>>),
+    Icon(&'static str),
+}
+
+pub struct Preview<'a> {
+    pub path: &'a str,
+    pub name: &'a str,
+    pub details: &'a str,
+    pub inside: &'a Inside,
+    /// The page of a PDF, or the first line of a text.
+    pub first: usize,
+    pub pages: usize,
+    pub size: (f32, f32),
+}
+
+const PREVIEW_HEAD: f32 = 58.0;
+
+/// How far a text can be scrolled.
+pub fn last_line(lines: usize, height: f32) -> usize {
+    let shown = ((height - PREVIEW_HEAD - 14.0 - 20.0) / LINE) as usize;
+    lines.saturating_sub(shown)
+}
+
+pub fn preview(p: &Preview) -> Content {
+    let (width, height) = p.size;
+    let body = Rect::new(14.0, PREVIEW_HEAD, width - 28.0, height - PREVIEW_HEAD - 14.0);
+    let words = Rect::new(20.0, 9.0, width - 230.0, 22.0);
+    let mut parts = vec![
+        part(words, text(p.name, 15.0, 600, Align::Left, false), None),
+        part(Rect { y: 30.0, h: 18.0, ..words }, text(p.details, 12.0, 400, Align::Left, true), None),
+        part(Rect::new(width - 150.0, 13.0, 92.0, 34.0), Look::Button("Open".into(), true), Some(Action::Launch(p.path.into()))),
+        part(Rect::new(width - 50.0, 13.0, 34.0, 34.0), Look::Round(symbols::CROSS, 2.2), Some(Action::ClosePreview)),
+    ];
+    match p.inside {
+        Inside::Picture => parts.push(part(body, Look::Picture("preview".into(), 6.0), None)),
+        Inside::Lines(lines) => {
+            parts.push(part(body, Look::Lines(lines.clone(), p.first), None));
+            let shown = ((body.h - 20.0) / LINE) as usize;
+            if lines.len() > shown {
+                let place = Rect::new(body.right() - 9.0, body.y + 10.0, 4.0, body.h - 20.0);
+                parts.push(scroll_bar(place, lines.len(), shown, p.first));
+            }
+        }
+        Inside::Icon(words) => {
+            let app = App { name: p.name.into(), target: p.path.into() };
+            let found = Found { sort: Sort::File, app, detail: String::new() };
+            let y = body.center_y() - 86.0;
+            parts.push(part(Rect::new(width / 2.0 - 64.0, y, 128.0, 128.0), Look::Icon(found), None));
+            parts.push(part(Rect::new(body.x, y + 144.0, body.w, 24.0), text(*words, 14.0, 400, Align::Center, true), None));
+        }
+    }
+    if p.pages > 1 {
+        let label = format!("Page {} of {}", p.first + 1, p.pages);
+        let r = Rect::new(width / 2.0 - 65.0, body.bottom() - 42.0, 130.0, 30.0);
+        parts.push(part(r, Look::Button(label, false), None));
+    }
+    Content { width, height, radius: 18.0, parts }
 }
 
 // -------------------------------------------------------------------- window switcher
