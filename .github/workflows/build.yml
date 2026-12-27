@@ -1,10 +1,11 @@
 # Tests and builds sotaUI on a real Windows and keeps the exe as a downloadable artifact.
 # It never publishes anything: no tokens or secrets are used.
+#
+# It only runs when started by hand (Actions > Build > Run workflow), because a private
+# repository has a limited number of build minutes and Windows builds use them up faster.
 name: Build
 
 on:
-  push:
-  pull_request:
   workflow_dispatch:
 
 permissions:
@@ -40,6 +41,7 @@ jobs:
         with:
           name: sotaui
           path: target/release/sotaui.exe
+          retention-days: 3
 
       - name: Keep the pictures
         if: always()
@@ -47,3 +49,4 @@ jobs:
         with:
           name: try
           path: try
+          retention-days: 3

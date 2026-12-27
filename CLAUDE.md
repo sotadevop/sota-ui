@@ -7,3 +7,9 @@ Privacy matters in this repository. Follow these rules for every change:
 - Do not add a `Claude-Session` trailer or a claude.ai session URL to commits or pull requests.
 - Before every commit and push, check the staged diff and the commit message for the items above. If anything is found, stop and report it instead of committing.
 - Keep user-specific and generated files out of git, for example `target/`, `logs/`, and `.env`.
+
+# Limited GitHub usage
+
+- Build and test locally first. Push rarely, in finished batches.
+- No workflow may start by itself (no `push`, `pull_request` or `schedule` triggers). Ask before starting one by hand.
+- Keep build outputs, wallpapers and other large files out of the repository.
