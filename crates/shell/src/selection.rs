@@ -25,17 +25,19 @@ pub fn of(front: HWND) -> Option<String> {
     if class == FILES_CLASS {
         return ours(front);
     }
-    let desktop = class == "Progman" || class == "WorkerW";
+    let desktop_is_front = class == "Progman" || class == "WorkerW";
+    in_view(&if desktop_is_front { desktop()? } else { view_of(front)? })
+}
+
+/// The list of files on the desktop.
+pub fn desktop() -> Option<IFolderView2> {
     unsafe {
-        if desktop {
-            let windows: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_ALL).ok()?;
-            let mut hwnd = 0;
-            let nothing = VARIANT::default();
-            let found = windows.FindWindowSW(&nothing, &nothing, SWC_DESKTOP, &mut hwnd, SWFO_NEEDDISPATCH).ok()?;
-            return selected(&browser(&found)?);
-        }
+        let windows: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_ALL).ok()?;
+        let mut hwnd = 0;
+        let nothing = VARIANT::default();
+        let found = windows.FindWindowSW(&nothing, &nothing, SWC_DESKTOP, &mut hwnd, SWFO_NEEDDISPATCH).ok()?;
+        browser(&found)?.QueryActiveShellView().ok()?.cast().ok()
     }
-    in_view(&view_of(front)?)
 }
 
 /// The list of files in a window of Windows' explorer.
@@ -58,10 +60,6 @@ pub fn view_of(front: HWND) -> Option<IFolderView2> {
 
 fn browser(window: &IDispatch) -> Option<IShellBrowser> {
     unsafe { window.cast::<IServiceProvider>().ok()?.QueryService(&SID_STopLevelBrowser).ok() }
-}
-
-fn selected(browser: &IShellBrowser) -> Option<String> {
-    unsafe { in_view(&browser.QueryActiveShellView().ok()?.cast().ok()?) }
 }
 
 /// The path of the selected file in a list of files.

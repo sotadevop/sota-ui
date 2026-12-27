@@ -61,6 +61,15 @@ function Expect($what, $is, $want) {
 }
 function Start-Ui { $p = Start-Process $Exe -PassThru; Start-Sleep 6; if ($p.HasExited) { throw "sotaUI stopped by itself, code $($p.ExitCode)" }; $p }
 
+# A new Windows asks about privacy settings over the whole screen, which hides everything else.
+$oobe = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\OOBE'
+New-Item -Force $oobe | Out-Null
+Set-ItemProperty $oobe DisablePrivacyExperience 1 -Type DWord
+Get-Process WWAHost, CloudExperienceHost* -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "closed: $($_.Name)"; $_ | Stop-Process -Force -ErrorAction SilentlyContinue }
+Start-Sleep 2; Picture '0-start'
+# If it is still there, its button has to be pressed twice. On the desktop these keys do nothing.
+[Win]::Press(0x23); [Win]::Press(0x20); Start-Sleep 3; [Win]::Press(0x20); Start-Sleep 2
+
 $failed = $false
 try {
 if (-not (Get-Process explorer -ErrorAction SilentlyContinue)) { Start-Process explorer; Start-Sleep 8 }
@@ -120,7 +129,10 @@ $files = Front 'sotaUI files'
 if ($files) { [Win]::MoveWindow($files, 10, 10, 960, 620, $true) | Out-Null }
 Start-Sleep 2; Picture '4-explorer'
 [Win]::Press(0x24); Start-Sleep 1; [Win]::Press(0x28); Start-Sleep 1; Picture '5-selected'
-[Win]::Press(0x5D); Start-Sleep 2; Picture '6-menu'; [Win]::Press(0x1B); Start-Sleep 1
+$before = Count 'sotaUI'; [Win]::Press(0x5D); Write-Host "menu of a file: there after $(Wait-New $before) ms"
+Start-Sleep 1; Picture '6-menu'; [Win]::Press(0x1B); Start-Sleep 1
+[Win]::Click(600, 520, $true); Start-Sleep 1; Picture '6-menu-folder'; [Win]::Press(0x26); [Win]::Press(0x1B); Start-Sleep 1
+[Win]::Click(80, 160, $true); Start-Sleep 1; Picture '6-menu-place'; [Win]::Press(0x1B); Start-Sleep 1
 # The files are Folder, Notes, Picture, Song, Video.
 [Win]::Press(0x23); Start-Sleep 2; [Win]::Press(0x20); Start-Sleep 4; Picture '7-video'; Start-Sleep 2; Picture '7-video-later'
 [Win]::Press(0x26); Start-Sleep 3; Picture '8-song'
@@ -142,6 +154,15 @@ foreach ($i in 1..3) {
   Start-Sleep -Milliseconds 500; if ($i -eq 3) { Picture '12-switcher' }
   [Win]::Up(0x12); Start-Sleep 1; Write-Host "in front now: $([Win]::Title([Win]::GetForegroundWindow()))"
 }
+
+# The menu on the desktop.
+$shell = New-Object -ComObject Shell.Application
+$shell.MinimizeAll(); Start-Sleep 2
+$before = Count 'sotaUI'; [Win]::Click(560, 420, $true); Write-Host "menu of the desktop: there after $(Wait-New $before) ms"
+Start-Sleep 1; [Win]::Press(0x28); [Win]::Press(0x27); Start-Sleep 1; Picture '12-desktop-menu'
+[Win]::Press(0x1B); [Win]::Press(0x1B); Start-Sleep 1
+[Win]::Click(38, 40, $true); Start-Sleep 2; Picture '12-desktop-file'; [Win]::Press(0x1B); Start-Sleep 1
+$shell.UndoMinimizeAll(); Start-Sleep 2
 
 # The bar and its panels.
 $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds

@@ -97,6 +97,8 @@ fn files() -> Option<Rc<Files>> {
     FILES.with(|f| f.try_borrow().ok().and_then(|f| f.clone()))
 }
 
+pub use tab::prefer_dark;
+
 /// `options` are a folder, or `--select` and a file.
 pub fn run(options: &[String]) -> Result<()> {
     unsafe {
@@ -136,6 +138,7 @@ pub fn run(options: &[String]) -> Result<()> {
         )?;
         let files = Rc::new(Files::new(window)?);
         FILES.with(|f| *f.borrow_mut() = Some(files.clone()));
+        crate::layer::register()?;
         menu::watch();
         files.set_up(options);
         let mut message = MSG::default();
@@ -148,6 +151,9 @@ pub fn run(options: &[String]) -> Result<()> {
         }
         FILES.with(|f| f.borrow_mut().take());
         drop(files);
+        // The window is gone, but files may still be copied, or their properties be open.
+        win::linger(std::time::Duration::from_millis(300));
+        win::keep_clipboard();
         OleUninitialize();
     }
     Ok(())
@@ -629,7 +635,11 @@ impl Files {
                 self.arrange();
             }
             Do::NewFolder => self.new_folder(),
-            Do::View => self.view_menu(&tab),
+            Do::View => {
+                if let Some(view) = tab.view() {
+                    self.view_menu(&view);
+                }
+            }
             Do::Address => self.start_address(),
             Do::Search => self.start_search(),
             Do::Crumb(i) => {
@@ -667,36 +677,6 @@ impl Files {
             None => unsafe {
                 let _ = MessageBeep(MB_ICONWARNING);
             },
-        }
-    }
-
-    fn view_menu(&self, tab: &Tab) {
-        let Some(view) = tab.view() else { return };
-        let kinds = [
-            (w!("Extra large icons"), FVM_ICON, 256),
-            (w!("Large icons"), FVM_ICON, 96),
-            (w!("Medium icons"), FVM_ICON, 48),
-            (w!("List"), FVM_LIST, 16),
-            (w!("Details"), FVM_DETAILS, 16),
-            (w!("Tiles"), FVM_TILE, 48),
-        ];
-        unsafe {
-            let (mut mode, mut size) = (FVM_AUTO, 0);
-            let _ = view.GetViewModeAndIconSize(&mut mode, &mut size);
-            let Ok(menu) = CreatePopupMenu() else { return };
-            for (i, (name, kind, large)) in kinds.iter().enumerate() {
-                let now = *kind == mode && (*kind != FVM_ICON || *large == size);
-                let _ = AppendMenuW(menu, if now { MF_CHECKED } else { MF_STRING }, i + 1, *name);
-            }
-            let (w, _) = self.size();
-            let mut p = POINT { x: self.pixels(look::address(w)).right, y: self.pixels(look::address(w)).bottom };
-            p.x += (44.0 * self.scale.get()) as i32;
-            let _ = ClientToScreen(self.window, &mut p);
-            let chosen = TrackPopupMenu(menu, TPM_RETURNCMD, p.x, p.y + 6, None, self.window, None);
-            let _ = DestroyMenu(menu);
-            if let Some((_, kind, size)) = (chosen.0 as usize).checked_sub(1).and_then(|i| kinds.get(i)) {
-                let _ = view.SetViewModeAndIconSize(*kind, *size);
-            }
         }
     }
 
@@ -891,6 +871,12 @@ impl Files {
                     self.act(action, id == WM_MBUTTONUP || w.0 as u32 & MK_CONTROL.0 != 0);
                 }
             }
+            WM_RBUTTONUP => {
+                if let Some((_, action)) = self.hit(x, y) {
+                    self.own_menu(action, x, y);
+                }
+            }
+            WM_NCRBUTTONUP if w.0 as u32 == HTCAPTION => self.window_menu(POINT { x, y }),
             WM_ICONS => self.take_icons(),
             WM_MOVED => {
                 self.moved();

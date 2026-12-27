@@ -13,6 +13,7 @@ use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::*;
+use windows::Win32::System::Threading::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -27,6 +28,10 @@ pub const SWITCH_CANCEL: usize = 7;
 pub const PREVIEW: usize = 8;
 pub const PREVIEW_CLOSE: usize = 9;
 pub const FILES: usize = 10;
+/// Alt was held a moment longer, so the switcher should be seen.
+pub const SWITCH_SHOW: usize = 11;
+/// Sent by `desktop.rs`: the right mouse button was used on the desktop.
+pub const DESKTOP_MENU: usize = 12;
 
 /// What to listen to.
 pub const WINDOWS_KEY: u32 = 1;
@@ -54,6 +59,8 @@ pub fn want(what: u32) {
 pub fn start(host: HWND) {
     HOST.store(host.0 as isize, Relaxed);
     std::thread::spawn(|| unsafe {
+        // Every key waits for this thread, so it goes first, also while the computer is busy.
+        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
         let Ok(hook) = SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook), None, 0) else { return };
         let mut message = MSG::default();
         while GetMessageW(&mut message, None, 0, 0).0 > 0 {}
@@ -72,7 +79,7 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
     unsafe { CallNextHookEx(None, code, w, l) }
 }
 
-fn tell(what: usize) {
+pub fn tell(what: usize) {
     unsafe {
         let _ = PostMessageW(Some(HWND(HOST.load(Relaxed) as _)), WM_KEYS, WPARAM(what), LPARAM(0));
     }

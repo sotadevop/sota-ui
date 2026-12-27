@@ -10,6 +10,7 @@ pub mod glyphs;
 pub mod icon;
 pub mod identity;
 pub mod layout;
+pub mod menu;
 pub mod preview;
 pub mod svg;
 pub mod symbols;

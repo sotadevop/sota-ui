@@ -13,7 +13,7 @@ use crate::panel::{self, Action, Content, Drawer, Entry, IconTab, Setting, Slide
 use crate::status::{self, Status};
 use crate::views::Notice;
 use crate::win::{self, Screen};
-use crate::{autostart, explorer, keys, takeover, tasks, thumbs, tray};
+use crate::{autostart, desktop, explorer, keys, takeover, tasks, thumbs, tray};
 use sotaui_core::config::*;
 use sotaui_core::drag::{self, Drop};
 use sotaui_core::glass::{self, Image};
@@ -47,7 +47,6 @@ const TIMER_PANEL: usize = 4;
 const TIMER_HIDE: usize = 5;
 const TIMER_EDGE: usize = 6;
 const TIMER_COUNT: usize = 7;
-const TIMER_SWITCH: usize = 8;
 const TIMER_PREVIEW: usize = 9;
 const TIMER_PICTURE: usize = 10;
 const TIMER_ALT: usize = 11;
@@ -1168,7 +1167,6 @@ impl Ui {
                 TIMER_HIDE => self.maybe_hide(),
                 TIMER_EDGE => self.edge_reached(),
                 TIMER_COUNT => self.count_down(),
-                TIMER_SWITCH => self.show_switcher(),
                 TIMER_PREVIEW => self.follow_selection(),
                 TIMER_PICTURE => self.take_picture(),
                 TIMER_ALT => self.watch_alt(),
@@ -1182,6 +1180,7 @@ impl Ui {
             },
             WM_APPBAR if m.w as u32 == ABN_FULLSCREENAPP => {
                 self.fullscreen = m.l != 0;
+                desktop::listen(self.config.desktop_menu && !self.fullscreen);
                 if self.fullscreen {
                     self.close_panel(false);
                     self.hide_tip();

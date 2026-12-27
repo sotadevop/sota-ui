@@ -3,6 +3,7 @@ Everything from the second round of feedback.
 - **Window switcher:** Alt + Tab no longer waits, and also works over programs that run as administrator.
 - **One file explorer:** ours takes the place of the one from Windows, with one icon. Folders that other programs open appear in it too. To get the old one back, right-click the clock, then **Keys...**.
 - The file explorer has one background colour, shows clearly what is selected, and has no light lines around it.
+- **Right-click menu:** a new one in dark glass, in the file explorer and on the desktop. Hold Shift while clicking the desktop to get the one from Windows.
 - **File preview:** Space plays videos and music. It can fill the screen, and moves when you drag its top.
 - **Quick settings:** click **Edit** to add, remove and drag things around.
 - **The bar:** right-click the clock, then **Customize the bar...** to choose what it shows.

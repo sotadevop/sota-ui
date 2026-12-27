@@ -13,11 +13,9 @@ pub const FOOT: f32 = 28.0;
 const WINDOW_BUTTON: f32 = 46.0;
 const SEARCH_WIDTH: f32 = 230.0;
 
-const REFRESH: &str = "M19 12a7 7 0 1 1-2.2-5.1M19.5 4v4h-4";
 const MINIMIZE: &str = "M7 12h10";
 const MAXIMIZE: &str = "M7.5 7.5h9v9h-9z";
 const RESTORE: &str = "M7 9.5h7.5V17H7zM9.5 9.5V7H17v7.5h-2.5";
-const VIEW: &str = "M5 5h5.5v5.5H5zM13.5 5H19v5.5h-5.5zM5 13.5h5.5V19H5zM13.5 13.5H19V19h-5.5z";
 const NEW_FOLDER: &str = "M3 18V7a1 1 0 0 1 1-1h5l2 2.5h8a1 1 0 0 1 1 1V11M3 18a1 1 0 0 0 1 1h8M18 14v7M14.5 17.5h7";
 const CHEVRON: &str = "M10 8l4 4l-4 4";
 
@@ -134,14 +132,16 @@ pub fn arrange(s: &Scene, painter: &Painter) -> Vec<Part> {
         (symbols::LEFT, s.back, Do::Back),
         (symbols::RIGHT, s.forward, Do::Forward),
         (symbols::UP, s.up, Do::Up),
-        (REFRESH, true, Do::Refresh),
+        (symbols::REFRESH, true, Do::Refresh),
     ];
     for (i, (symbol, on, action)) in tools.into_iter().enumerate() {
         let r = Rect::new(12.0 + 36.0 * i as f32, TITLE + 8.0, 34.0, 34.0);
         add(r, Look::Tool(symbol, on), on.then_some(action));
     }
     let field = address(s.width);
-    for (i, (symbol, on, action)) in [(NEW_FOLDER, s.can_add, Do::NewFolder), (VIEW, true, Do::View)].into_iter().enumerate() {
+    for (i, (symbol, on, action)) in
+        [(NEW_FOLDER, s.can_add, Do::NewFolder), (symbols::GRID, true, Do::View)].into_iter().enumerate()
+    {
         let r = Rect::new(field.right() + 8.0 + 36.0 * i as f32, TITLE + 8.0, 34.0, 34.0);
         add(r, Look::Tool(symbol, on), on.then_some(action));
     }

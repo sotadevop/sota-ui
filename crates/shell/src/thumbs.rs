@@ -9,6 +9,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
 use windows::Win32::Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow};
+use windows::Win32::System::Threading::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 type Order = (Vec<isize>, i32, i32);
@@ -24,6 +25,10 @@ impl Thumbs {
         let (ask, asked) = channel::<Order>();
         let (send, pictures) = channel();
         std::thread::spawn(move || {
+            // Never slows down what is happening on the screen.
+            unsafe {
+                let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+            }
             let mut next = None;
             while let Some((windows, width, height)) = next.take().or_else(|| asked.recv().ok()) {
                 for id in windows {

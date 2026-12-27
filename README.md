@@ -26,8 +26,10 @@ is always one click away. sotaUI does not replace anything permanently.
   pages of a PDF. It follows the arrow keys, can fill the screen, and moves when you drag its top. Files that are only
   in the cloud are not downloaded for it.
 - **File explorer** with tabs, search and a sidebar. It takes the place of the one from Windows: folders that other
-  programs open appear in it too. The list of files is the one from Windows, so right-click menus, copying and dragging
-  work as usual. Nothing in Windows is changed for this, and **Keys...** has a switch to get the old one back.
+  programs open appear in it too. The list of files is the one from Windows, so copying and dragging work as usual. Nothing in Windows is changed for this, and **Keys...** has a switch to get the old one back.
+- **Right-click menu** in dark glass, in the file explorer and on the desktop. It has everything Windows and your
+  programs offer there, with cut, copy, rename and delete as buttons at the top. Hold Shift while clicking the
+  desktop to get the menu from Windows.
 - **Your own keys:** every key above can be switched off or changed. Right-click the clock, then **Keys...**.
 
 ## Install
@@ -51,6 +53,8 @@ switched it on, uninstall it in SotaHub or delete the exe, and delete the settin
 - Night light and Focus only open the page in Windows Settings: Windows has no official way to switch them.
 - The preview plays what Windows itself can play. It has no trimming, and no preview of Word or Excel files.
 - While a program that runs as administrator is in front, only Alt + Tab and the search work.
+- Other programs draw their own right-click menus, and those stay as they are. On the desktop, files cannot be
+  dragged with the right button while our menu is on.
 - No red number badges on apps, and no support for screen readers yet.
 - The exe is not signed, so Windows may warn before the first start.
 

@@ -1,7 +1,8 @@
 //! sotaUI: a taskbar for Windows 11 that wants to become a whole shell.
 //!
 //! Started without options it shows the taskbar. `--restore` brings the Windows taskbar back,
-//! `--quit` closes a running sotaUI, `--files` opens the file explorer, and `--guard` is used by sotaUI itself.
+//! `--quit` closes a running sotaUI, `--files` opens the file explorer. `--guard` and
+//! `--desktop-menu` are used by sotaUI itself.
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
@@ -15,6 +16,8 @@ mod bar;
 mod catalog;
 #[cfg(windows)]
 mod control;
+#[cfg(windows)]
+mod desktop;
 #[cfg(windows)]
 mod explorer;
 #[cfg(windows)]
@@ -36,9 +39,13 @@ mod panel;
 #[cfg(windows)]
 mod playback;
 #[cfg(windows)]
+mod popup;
+#[cfg(windows)]
 mod preview;
 #[cfg(windows)]
 mod selection;
+#[cfg(windows)]
+mod shell_menu;
 #[cfg(windows)]
 mod status;
 #[cfg(windows)]
@@ -74,7 +81,7 @@ mod app {
     use windows::Win32::Foundation::*;
     use windows::Win32::Graphics::Dwm::DwmFlush;
     use windows::Win32::System::Com::*;
-    use windows::Win32::System::Threading::CreateMutexW;
+    use windows::Win32::System::Threading::*;
     use windows::Win32::UI::Accessibility::*;
     use windows::Win32::UI::WindowsAndMessaging::*;
     use windows::core::*;
@@ -100,6 +107,7 @@ mod app {
                 }
                 return result;
             }
+            Some("--desktop-menu") => return crate::desktop::run(&options[1..]),
             Some("--quit") => {
                 quit_running();
                 return Ok(());
@@ -135,6 +143,11 @@ mod app {
         let host = layer::host()?;
         explorer::start_guard();
         watch_windows(host);
+        // The bar and the window switcher should answer at once, also while other programs are busy.
+        // Drawing takes milliseconds, so nobody else has to wait for it.
+        unsafe {
+            let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+        }
         run(host)
     }
 

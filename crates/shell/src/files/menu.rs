@@ -1,14 +1,26 @@
-//! The menus of the file explorer belong to Windows, with everything other programs add to them.
-//! Only their frame is ours: Windows draws a light line around dark menus.
+//! The right-click menus of the file explorer.
+//!
+//! They are ours (`popup.rs`), with everything Windows and other programs add to them. A few
+//! others still come from Windows, for example after dragging with the right button. Those only
+//! get a new frame here, because Windows draws a light line around dark menus.
 
+use super::look::{self, Do};
 use super::tab::allow_dark;
+use super::{Files, files, item};
+use crate::popup::{self, Entry, Menu, Sign};
+use crate::shell_menu::{self, Answer, Ask, OURS};
 use crate::win;
+use sotaui_core::symbols;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::System::Com::CoTaskMemFree;
+use windows::Win32::System::Ole::IObjectWithSite;
+use windows::Win32::System::SystemServices::{SFGAO_FOLDER, SFGAO_STREAM};
 use windows::Win32::System::Threading::GetCurrentThreadId;
-use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
+use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::*;
 
 /// The colour of dark menus in Windows 11.
 const MENU: COLORREF = COLORREF(0x002c_2c2c);
@@ -80,5 +92,181 @@ unsafe fn cover_frame(hwnd: HWND, dc: HDC) {
             }
         }
         let _ = DeleteObject(brush.into());
+    }
+}
+
+/// Lets the list of files show our menu instead of its own.
+pub fn take_over(list: HWND) {
+    unsafe {
+        let _ = SetWindowSubclass(list, Some(list_procedure), 2, 0);
+    }
+}
+
+unsafe extern "system" fn list_procedure(hwnd: HWND, id: u32, w: WPARAM, l: LPARAM, _: usize, _: usize) -> LRESULT {
+    // The menu of the column titles stays with Windows: it chooses the columns.
+    if id == WM_CONTEXTMENU && win::class_name(HWND(w.0 as _)) != "SysHeader32" && files().is_some_and(|f| f.list_menu(hwnd, l)) {
+        return LRESULT(0);
+    }
+    unsafe { DefSubclassProc(hwnd, id, w, l) }
+}
+
+fn own(number: u32, text: &str, symbol: Option<&'static str>) -> Option<Entry> {
+    Some(Entry { id: OURS + number, text: text.into(), sign: symbol.map_or(Sign::None, Sign::Symbol), ..Default::default() })
+}
+
+fn nothing(_: HMENU, _: u32) -> Vec<Option<Entry>> {
+    vec![]
+}
+
+impl Files {
+    /// The menu for the selected files, or for the folder itself.
+    fn list_menu(&self, list: HWND, place: LPARAM) -> bool {
+        let Some(tab) = self.tab() else { return false };
+        let Some(view) = tab.view() else { return false };
+        unsafe {
+            let chosen = view.ItemCount(SVGIO_SELECTION).unwrap_or(0);
+            let Ok(shell_view) = view.cast::<IShellView>() else { return false };
+            let selected = if chosen > 0 { shell_view.GetItemObject::<IContextMenu>(SVGIO_SELECTION).ok() } else { None };
+            let empty_place = selected.is_none();
+            let Some(menu) = selected.or_else(|| shell_view.GetItemObject(SVGIO_BACKGROUND).ok()) else { return false };
+            // Tells the menu which window it is for, so folders open right here.
+            if let Ok(menu) = menu.cast::<IObjectWithSite>() {
+                let _ = menu.SetSite(&view);
+            }
+            let mut at = POINT { x: (place.0 & 0xffff) as i16 as i32, y: (place.0 >> 16 & 0xffff) as i16 as i32 };
+            if place.0 == -1 {
+                // Opened with the keyboard: next to the file.
+                let below = view.GetFocusedItem().and_then(|i| view.Item(i));
+                let near = below.and_then(|i| {
+                    let at = view.GetItemPosition(i);
+                    CoTaskMemFree(Some(i as _));
+                    at
+                });
+                let near = near.unwrap_or_default();
+                at = POINT { x: near.x + 40, y: near.y + 20 };
+                let _ = ClientToScreen(list, &mut at);
+            }
+            let folder = if chosen == 1 { self.chosen_folder(&view) } else { None };
+            let more = if folder.is_some() { vec![own(1, "Open in new tab", Some(symbols::PLUS))] } else { vec![] };
+            let path = tab.path.borrow().clone();
+            let ask =
+                Ask { menu, owner: self.window, at, empty_place, folder: &path, more, end: vec![], hide: &[], keyboard: false };
+            match shell_menu::show(&self.painter, ask, &["rename"]) {
+                None => return false,
+                Some(Answer::Ours(_)) => self.open_tab(folder),
+                Some(Answer::Verb(_)) => _ = view.DoRename(),
+                Some(_) => {}
+            }
+        }
+        true
+    }
+
+    /// The selected item, if it is a folder.
+    fn chosen_folder(&self, view: &IFolderView2) -> Option<IShellItem> {
+        unsafe {
+            let item = view.GetSelection(false).ok()?.GetItemAt(0).ok()?;
+            let is = item.GetAttributes(SFGAO_FOLDER | SFGAO_STREAM).ok()?;
+            // Windows also counts zip files as folders.
+            (is.0 & SFGAO_FOLDER.0 != 0 && is.0 & SFGAO_STREAM.0 == 0).then_some(item)
+        }
+    }
+
+    /// The right mouse button on something outside of the list.
+    pub(super) fn own_menu(&self, action: Do, x: i32, y: i32) {
+        let mut at = POINT { x, y };
+        unsafe {
+            let _ = ClientToScreen(self.window, &mut at);
+        }
+        let folder = match action {
+            Do::Place(i) => self.places.borrow().get(i).and_then(|p| item(&p.target)),
+            Do::Crumb(i) => self.tab().and_then(|t| t.crumbs.borrow().get(i).map(|c| c.1.clone())),
+            Do::Tab(i) | Do::CloseTab(i) => return self.tab_menu(i, at),
+            _ => return,
+        };
+        let Some(folder) = folder else { return };
+        let Ok(menu) = (unsafe { folder.BindToHandler::<_, IContextMenu>(None, &BHID_SFUIObject) }) else { return };
+        let path = super::file_path(&folder).unwrap_or_default();
+        let more = vec![own(1, "Open in new tab", Some(symbols::PLUS))];
+        // There is no field for a new name here, and a folder that is only a place on the left
+        // should not be deleted by accident.
+        let hide = &["rename", "delete", "cut"];
+        let ask =
+            Ask { menu, owner: self.window, at, empty_place: false, folder: &path, more, end: vec![], hide, keyboard: false };
+        match shell_menu::show(&self.painter, ask, &["open"]) {
+            Some(Answer::Ours(_)) => self.open_tab(Some(folder)),
+            Some(Answer::Verb(verb)) if verb == "open" => {
+                if let Some(tab) = self.tab() {
+                    self.go(&tab, Some(folder), false);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn tab_menu(&self, tab: usize, at: POINT) {
+        let count = self.tabs.borrow().len();
+        let off = |entry: Option<Entry>, off| entry.map(|e| Entry { off, ..e });
+        let entries = vec![
+            own(1, "New tab", Some(symbols::PLUS)),
+            own(2, "Duplicate tab", Some(symbols::COPY)),
+            None,
+            own(3, "Close tab", Some(symbols::CROSS)),
+            off(own(4, "Close other tabs", None), count < 2),
+        ];
+        match popup::open(&self.painter, Menu { buttons: vec![], entries }, at, false, &nothing).map(|id| id - OURS) {
+            Some(1) => self.act(Do::NewTab, false),
+            Some(2) => {
+                let here = self.tabs.borrow().get(tab).and_then(|t| t.here());
+                self.open_tab(here);
+            }
+            Some(3) => self.close_tab(tab),
+            Some(4) => {
+                for i in (0..count).rev().filter(|i| *i != tab) {
+                    self.close_tab(i);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The menu of the title bar.
+    pub(super) fn window_menu(&self, at: POINT) {
+        let zoomed = unsafe { IsZoomed(self.window) }.as_bool();
+        let size = if zoomed { "Restore" } else { "Maximize" };
+        let entries = vec![own(1, "Minimize", None), own(2, size, None), None, own(3, "Close", Some(symbols::CROSS))];
+        match popup::open(&self.painter, Menu { buttons: vec![], entries }, at, false, &nothing).map(|id| id - OURS) {
+            Some(1) => self.act(Do::Minimize, false),
+            Some(2) => self.act(Do::Maximize, false),
+            Some(3) => self.act(Do::Close, false),
+            _ => {}
+        }
+    }
+
+    /// How the files are shown.
+    pub(super) fn view_menu(&self, view: &IFolderView2) {
+        let kinds = [
+            ("Extra large icons", FVM_ICON, 256),
+            ("Large icons", FVM_ICON, 96),
+            ("Medium icons", FVM_ICON, 48),
+            ("List", FVM_LIST, 16),
+            ("Details", FVM_DETAILS, 16),
+            ("Tiles", FVM_TILE, 48),
+        ];
+        unsafe {
+            let (mut mode, mut size) = (FVM_AUTO, 0);
+            let _ = view.GetViewModeAndIconSize(&mut mode, &mut size);
+            let entry = |(i, (name, kind, large)): (usize, &(&str, FOLDERVIEWMODE, i32))| {
+                let checked = *kind == mode && (*kind != FVM_ICON || *large == size);
+                own(i as u32 + 1, name, None).map(|e| Entry { checked, ..e })
+            };
+            let entries = kinds.iter().enumerate().map(entry).collect();
+            let place = self.pixels(look::address(self.size().0));
+            let mut at = POINT { x: place.right + (44.0 * self.scale.get()) as i32, y: place.bottom + 6 };
+            let _ = ClientToScreen(self.window, &mut at);
+            let chosen = popup::open(&self.painter, Menu { buttons: vec![], entries }, at, false, &nothing);
+            if let Some((_, kind, size)) = chosen.and_then(|id| kinds.get((id - OURS) as usize - 1)) {
+                let _ = view.SetViewModeAndIconSize(*kind, *size);
+            }
+        }
     }
 }

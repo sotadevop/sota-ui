@@ -23,8 +23,10 @@ impl Ui {
                 }
             }
             keys::FILES => _ = win::open_files(&[]),
+            keys::DESKTOP_MENU => desktop::open_menu(),
             keys::PREVIEW => self.toggle_preview(),
             keys::PREVIEW_CLOSE => self.close_preview(),
+            keys::SWITCH_SHOW => self.show_switcher(),
             keys::SWITCH_DONE => self.switch(true),
             keys::SWITCH_CANCEL => self.switch(false),
             keys::SWITCH_NEXT | keys::SWITCH_BACK | keys::SWITCH_DOWN | keys::SWITCH_UP => self.step_switcher(what),
@@ -48,9 +50,11 @@ impl Ui {
                 if windows.first().is_some_and(|w| w.id == self.active.0 as isize) { 0 } else { windows.len().max(1) - 1 };
             self.switching = Some(Switching { windows, chosen: start, forward: false });
             // A quick Alt+Tab only switches; nothing flashes up.
-            unsafe {
-                SetTimer(Some(self.host), TIMER_SWITCH, 45, None);
-            }
+            // Windows keeps its own timers back while there is anything else to do; this is not one.
+            std::thread::spawn(|| {
+                std::thread::sleep(Duration::from_millis(30));
+                keys::tell(keys::SWITCH_SHOW);
+            });
         }
         let columns = self.panel.as_ref().map_or(1, |p| {
             let y = p.content.parts.first().map_or(0.0, |p| p.rect.y);
@@ -72,10 +76,10 @@ impl Ui {
     }
 
     pub(super) fn show_switcher(&mut self) {
-        unsafe {
-            let _ = KillTimer(Some(self.host), TIMER_SWITCH);
-        }
-        if self.switching.as_ref().is_none_or(|s| s.windows.is_empty()) {
+        // It may be over already, or have been opened by the hotkey.
+        if self.panel.as_ref().is_some_and(|p| p.shows == Shows::Switcher)
+            || self.switching.as_ref().is_none_or(|s| s.windows.is_empty())
+        {
             return;
         }
         // Pictures from before are shown right away and replaced by new ones as they come in.
@@ -140,9 +144,6 @@ impl Ui {
     fn switch(&mut self, go: bool) {
         keys::SWITCHING.store(false, Relaxed);
         let Some(s) = self.switching.take() else { return };
-        unsafe {
-            let _ = KillTimer(Some(self.host), TIMER_SWITCH);
-        }
         self.close_panel(!go);
         if let Some(open) = s.windows.get(s.chosen).filter(|_| go) {
             tasks::activate(HWND(open.id as _));

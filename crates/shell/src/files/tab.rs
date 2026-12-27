@@ -247,12 +247,14 @@ unsafe extern "system" fn dark_window(hwnd: HWND, _: LPARAM) -> BOOL {
         allow_dark(hwnd);
         match class.as_str() {
             "SysHeader32" => _ = SetWindowTheme(hwnd, w!("DarkMode_ItemsView"), PCWSTR::null()),
+            "SysListView32" => super::menu::take_over(hwnd),
             "ScrollBar" | "SysTreeView32" => _ = SetWindowTheme(hwnd, w!("DarkMode_Explorer"), PCWSTR::null()),
             "Edit" => _ = SetWindowTheme(hwnd, w!("DarkMode_CFD"), PCWSTR::null()),
             // The list itself keeps its theme: with another name it loses the look of selected
             // files. Being allowed to be dark, it picks the dark version of its own theme.
             "DirectUIHWND" | "SHELLDLL_DefView" | "CtrlNotifySink" => {
                 SendMessageW(hwnd, WM_THEMECHANGED, None, None);
+                super::menu::take_over(hwnd);
             }
             _ => {}
         }

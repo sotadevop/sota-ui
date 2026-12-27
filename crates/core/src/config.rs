@@ -192,6 +192,8 @@ pub struct Config {
     pub pins_imported: bool,
     /// While sotaUI runs, folders open in our own file explorer instead of the one from Windows.
     pub replace_explorer: bool,
+    /// The right mouse button on the desktop opens our menu.
+    pub desktop_menu: bool,
     pub items: Vec<Item>,
 }
 
@@ -211,6 +213,7 @@ impl Default for Config {
             start: None,
             pins_imported: false,
             replace_explorer: true,
+            desktop_menu: true,
             items: Vec::new(),
         }
     }

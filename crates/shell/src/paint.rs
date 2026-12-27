@@ -451,6 +451,11 @@ impl Surface {
         Image::from_pixels(small.width as usize, small.height as usize, pixels)
     }
 
+    /// A copy of the picture as it is.
+    pub fn image(&mut self) -> Option<Image> {
+        Image::from_pixels(self.width as usize, self.height as usize, self.pixels().to_vec())
+    }
+
     fn pixels(&mut self) -> &mut [u8] {
         unsafe {
             let _ = GdiFlush();
@@ -473,7 +478,7 @@ impl Surface {
             ReleaseDC(None, screen);
             ok.ok()?;
         }
-        Image::from_pixels(surface.width as usize, surface.height as usize, surface.pixels().to_vec())
+        surface.image()
     }
 
     /// Puts the picture on the screen, together with the window's place and size, in one step.

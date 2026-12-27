@@ -152,6 +152,7 @@ pub enum Setting {
     WindowsE,
     Preview,
     ReplaceExplorer,
+    DesktopMenu,
 }
 
 /// A name being typed. The old one starts out selected, so typing replaces it.

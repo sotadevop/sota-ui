@@ -84,8 +84,12 @@ pub struct Screen {
 
 impl Screen {
     pub fn main() -> Self {
+        Self::at(POINT::default())
+    }
+    /// The screen this place is on.
+    pub fn at(place: POINT) -> Self {
         unsafe {
-            let monitor = MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY);
+            let monitor = MonitorFromPoint(place, MONITOR_DEFAULTTOPRIMARY);
             let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
             let _ = GetMonitorInfoW(monitor, &mut info);
             let (mut dpi, mut other) = (96, 96);
@@ -209,4 +213,41 @@ pub fn pasted_text() -> Option<String> {
 pub fn is_wine() -> bool {
     use windows::Win32::System::LibraryLoader::*;
     unsafe { GetModuleHandleW(w!("ntdll.dll")).is_ok_and(|m| GetProcAddress(m, s!("wine_get_version")).is_some()) }
+}
+
+/// Waits until all windows of this process are closed, but at least this long.
+pub fn linger(least: std::time::Duration) {
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    unsafe extern "system" fn each(hwnd: HWND, seen: LPARAM) -> BOOL {
+        let mut process = 0;
+        unsafe {
+            GetWindowThreadProcessId(hwnd, Some(&mut process));
+            if process == std::process::id() && IsWindowVisible(hwnd).as_bool() {
+                *(seen.0 as *mut bool) = true;
+            }
+        }
+        true.into()
+    }
+    let mut last_seen = std::time::Instant::now();
+    unsafe {
+        let timer = SetTimer(None, 0, 200, None);
+        let mut message = MSG::default();
+        while last_seen.elapsed() < least && GetMessageW(&mut message, None, 0, 0).0 > 0 {
+            let _ = TranslateMessage(&message);
+            DispatchMessageW(&message);
+            let mut seen = false;
+            let _ = EnumWindows(Some(each), LPARAM(&mut seen as *mut _ as isize));
+            if seen {
+                last_seen = std::time::Instant::now();
+            }
+        }
+        let _ = KillTimer(None, timer);
+    }
+}
+
+/// Copied files can still be pasted after this process has ended.
+pub fn keep_clipboard() {
+    unsafe {
+        let _ = windows::Win32::System::Ole::OleFlushClipboard();
+    }
 }

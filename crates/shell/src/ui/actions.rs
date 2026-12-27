@@ -328,6 +328,7 @@ impl Ui {
                     on("Windows key + E opens this file explorer", c.windows_e, Setting::WindowsE),
                     on("Space previews files", c.preview, Setting::Preview),
                     on("Folders open in this file explorer", c.replace_explorer, Setting::ReplaceExplorer),
+                    on("Right-click menu on the desktop", c.desktop_menu, Setting::DesktopMenu),
                 ];
                 self.open_menu(None, entries, Place::Above(self.anchor(None)));
             }
@@ -341,6 +342,7 @@ impl Ui {
                     Setting::WindowsE => &mut c.windows_e,
                     Setting::Preview => &mut c.preview,
                     Setting::ReplaceExplorer => &mut c.replace_explorer,
+                    Setting::DesktopMenu => &mut c.desktop_menu,
                 };
                 *value = !*value;
                 self.save();
@@ -429,6 +431,7 @@ impl Ui {
             | flag(c.preview, keys::SPACE);
         keys::want(all);
         takeover::ON.store(c.replace_explorer, std::sync::atomic::Ordering::Relaxed);
+        desktop::listen(c.desktop_menu && !self.fullscreen);
         let with = match c.search_keys {
             SearchKeys::CtrlSpace => MOD_CONTROL,
             SearchKeys::AltSpace => MOD_ALT,

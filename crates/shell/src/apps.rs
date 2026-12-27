@@ -331,7 +331,7 @@ pub fn exe_of(process: u32) -> Option<String> {
     inspect(process).0
 }
 
-fn read_bitmap(bitmap: HBITMAP) -> Option<Image> {
+pub fn read_bitmap(bitmap: HBITMAP) -> Option<Image> {
     unsafe {
         let mut info = BITMAP::default();
         if GetObjectW(bitmap.into(), size_of::<BITMAP>() as i32, Some(&mut info as *mut _ as _)) == 0 {
