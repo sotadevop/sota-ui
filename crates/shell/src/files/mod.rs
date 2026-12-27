@@ -15,8 +15,9 @@ mod tab;
 use crate::apps::{self, Loader};
 use crate::paint::*;
 use crate::selection;
+use crate::shell_menu;
 use crate::win;
-use look::{Do, Part, Scene};
+use look::{Able, Do, Edit, Part, Scene};
 use sotaui_core::address;
 use sotaui_core::config::App;
 use sotaui_core::layout::Rect;
@@ -30,10 +31,11 @@ use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
 use windows::Win32::Storage::FileSystem::GetLogicalDrives;
 use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
+use windows::Win32::System::DataExchange::IsClipboardFormatAvailable;
 use windows::Win32::System::Diagnostics::Debug::MessageBeep;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
-use windows::Win32::System::SystemServices::MK_CONTROL;
+use windows::Win32::System::Ole::{CF_HDROP, IObjectWithSite, OleInitialize, OleUninitialize};
+use windows::Win32::System::SystemServices::*;
 use windows::Win32::UI::Controls::*;
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -76,6 +78,7 @@ struct Files {
     over: Cell<Option<usize>>,
     front: Cell<bool>,
     foot: RefCell<String>,
+    able: Cell<Able>,
     /// The colour behind the files. Windows decides about it in the end, so the window follows it.
     back: Cell<u32>,
     search_hint: Cell<bool>,
@@ -148,6 +151,10 @@ pub fn run(options: &[String]) -> Result<()> {
             }
             let _ = TranslateMessage(&message);
             DispatchMessageW(&message);
+            // The buttons follow the selection at once, not only when the timer looks at it.
+            if matches!(message.message, WM_LBUTTONDOWN | WM_LBUTTONUP | WM_KEYDOWN) && message.hwnd != files.window {
+                files.count();
+            }
         }
         FILES.with(|f| f.borrow_mut().take());
         drop(files);
@@ -217,6 +224,7 @@ impl Files {
                 over: Cell::new(None),
                 front: Cell::new(true),
                 foot: Default::default(),
+                able: Default::default(),
                 back: Cell::new(BACK),
                 search_hint: Cell::new(true),
                 address,
@@ -399,10 +407,77 @@ impl Files {
             if chosen > 0 { format!("{items}, {chosen} selected") } else { items }
         });
         let text = text.unwrap_or_default();
-        if *self.foot.borrow() != text {
+        let able = self.able();
+        if *self.foot.borrow() != text || self.able.get() != able {
             *self.foot.borrow_mut() = text;
+            self.able.set(able);
             self.arrange();
         }
+    }
+
+    /// What is possible with the selected files, and with this folder.
+    fn able(&self) -> Able {
+        let Some(tab) = self.tab() else { return Able::default() };
+        let is_folder = !tab.path.borrow().is_empty();
+        let paste = is_folder && unsafe { IsClipboardFormatAvailable(CF_HDROP.0 as u32) }.is_ok();
+        let may = tab.view().map(|v| self.allowed(&v)).unwrap_or_default();
+        let has = |what: SFGAO_FLAGS| may.0 & what.0 != 0;
+        Able {
+            cut: has(SFGAO_CANMOVE),
+            copy: has(SFGAO_CANCOPY),
+            paste,
+            rename: has(SFGAO_CANRENAME),
+            delete: has(SFGAO_CANDELETE),
+        }
+    }
+
+    fn allowed(&self, view: &IFolderView2) -> SFGAO_FLAGS {
+        let all = SFGAO_CANMOVE | SFGAO_CANCOPY | SFGAO_CANRENAME | SFGAO_CANDELETE;
+        // Wine, used for trying things out, cannot count or list the selection.
+        #[cfg(debug_assertions)]
+        if win::is_wine() {
+            return if selection::in_view(view).is_some() { all } else { SFGAO_FLAGS(0) };
+        }
+        unsafe {
+            if view.ItemCount(SVGIO_SELECTION).unwrap_or(0) == 0 {
+                return SFGAO_FLAGS(0);
+            }
+            // The first file stands for all of them: asking thousands would take too long, and
+            // Windows checks each one again anyway.
+            let first = view.GetSelection(false).and_then(|s| s.GetItemAt(0));
+            first.and_then(|i| i.GetAttributes(all)).unwrap_or_default()
+        }
+    }
+
+    fn edit(&self, tab: &Tab, edit: Edit) {
+        let Some(view) = tab.view() else { return };
+        tab.focus();
+        unsafe {
+            if edit == Edit::Rename {
+                let _ = view.DoRename();
+                return;
+            }
+            let folder = tab.path.borrow().clone();
+            let run = |menu: IContextMenu| {
+                if let Ok(menu) = menu.cast::<IObjectWithSite>() {
+                    let _ = menu.SetSite(&view);
+                }
+                shell_menu::run(&menu, self.window, &folder, edit.verb())
+            };
+            let which = if edit == Edit::Paste { SVGIO_BACKGROUND } else { SVGIO_SELECTION };
+            let mut done = view.cast::<IShellView>().and_then(|v| v.GetItemObject(which)).and_then(run);
+            // Some lists do not know this word. Then the folder itself is asked.
+            if let (Edit::Paste, Err(error), Some(here)) = (edit, &done, tab.here())
+                && error.code() == E_INVALIDARG
+            {
+                done = here.BindToHandler(None, &BHID_SFUIObject).and_then(run);
+            }
+            // Nobody has to be told that they pressed "Cancel".
+            if done.is_err_and(|e| e.code() != ERROR_CANCELLED.to_hresult() && e.code() != E_ABORT) {
+                let _ = MessageBeep(MB_ICONWARNING);
+            }
+        }
+        self.count();
     }
 
     /// Looks at two places in the list where there is no file.
@@ -523,6 +598,7 @@ impl Files {
                 forward: tab.as_ref().is_some_and(|t| t.can_go(1)),
                 up: tab.as_ref().is_some_and(|t| t.has_parent()),
                 can_add: tab.as_ref().is_some_and(|t| !t.path.borrow().is_empty()),
+                able: self.able.get(),
                 open: places.iter().position(|p| p.target.eq_ignore_ascii_case(&here)),
                 places: &places,
                 folders: self.folders.get(),
@@ -635,6 +711,7 @@ impl Files {
                 self.arrange();
             }
             Do::NewFolder => self.new_folder(),
+            Do::Edit(edit) => self.edit(&tab, edit),
             Do::View => {
                 if let Some(view) = tab.view() {
                     self.view_menu(&view);

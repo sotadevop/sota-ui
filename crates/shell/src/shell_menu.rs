@@ -80,6 +80,30 @@ pub fn show(painter: &Painter, ask: Ask, keep: &[&str]) -> Option<Answer> {
     }
 }
 
+/// Does one thing from this menu without showing it.
+pub fn run(menu: &IContextMenu, owner: HWND, folder: &str, verb: &str) -> Result<()> {
+    let (short, wide, folder) = (std::ffi::CString::new(verb).unwrap_or_default(), win::wide(verb), win::wide(folder));
+    unsafe {
+        let handle = CreatePopupMenu()?;
+        // A menu knows its verbs only after it was filled.
+        let done = menu.QueryContextMenu(handle, 0, 1, LAST, CMF_NORMAL | CMF_EXPLORE).ok().and_then(|_| {
+            let info = CMINVOKECOMMANDINFOEX {
+                cbSize: size_of::<CMINVOKECOMMANDINFOEX>() as u32,
+                fMask: SEE_MASK_UNICODE,
+                hwnd: owner,
+                lpVerb: PCSTR(short.as_ptr() as _),
+                lpVerbW: PCWSTR(wide.as_ptr()),
+                lpDirectoryW: if folder.len() < 2 { PCWSTR::null() } else { PCWSTR(folder.as_ptr()) },
+                nShow: SW_SHOWNORMAL.0,
+                ..Default::default()
+            };
+            menu.InvokeCommand(&info as *const _ as *const CMINVOKECOMMANDINFO)
+        });
+        let _ = DestroyMenu(handle);
+        done
+    }
+}
+
 fn choose(painter: &Painter, ask: &Ask, reader: &Reader, handle: HMENU, keep: &[&str]) -> Option<Answer> {
     let content = arrange(reader.read(handle, 0), reader, ask);
     // On the desktop there is no other menu to go back to, so there such entries are left out.

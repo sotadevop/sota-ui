@@ -4,7 +4,7 @@
 //! others still come from Windows, for example after dragging with the right button. Those only
 //! get a new frame here, because Windows draws a light line around dark menus.
 
-use super::look::{self, Do};
+use super::look::Do;
 use super::tab::allow_dark;
 use super::{Files, files, item};
 use crate::popup::{self, Entry, Menu, Sign};
@@ -260,8 +260,9 @@ impl Files {
                 own(i as u32 + 1, name, None).map(|e| Entry { checked, ..e })
             };
             let entries = kinds.iter().enumerate().map(entry).collect();
-            let place = self.pixels(look::address(self.size().0));
-            let mut at = POINT { x: place.right + (44.0 * self.scale.get()) as i32, y: place.bottom + 6 };
+            let button = self.parts.borrow().iter().find(|p| p.action == Some(Do::View)).map(|p| p.rect);
+            let place = self.pixels(button.unwrap_or_default());
+            let mut at = POINT { x: place.left, y: place.bottom + 6 };
             let _ = ClientToScreen(self.window, &mut at);
             let chosen = popup::open(&self.painter, Menu { buttons: vec![], entries }, at, false, &nothing);
             if let Some((_, kind, size)) = chosen.and_then(|id| kinds.get((id - OURS) as usize - 1)) {

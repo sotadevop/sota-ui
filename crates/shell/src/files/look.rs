@@ -7,7 +7,9 @@ use sotaui_core::layout::Rect;
 use sotaui_core::symbols;
 
 pub const TITLE: f32 = 44.0;
-pub const TOOLS: f32 = 50.0;
+/// The address and, below it, the row of buttons for files.
+pub const TOOLS: f32 = 50.0 + ROW;
+const ROW: f32 = 40.0;
 pub const SIDE: f32 = 212.0;
 pub const FOOT: f32 = 28.0;
 const WINDOW_BUTTON: f32 = 46.0;
@@ -17,6 +19,8 @@ const MINIMIZE: &str = "M7 12h10";
 const MAXIMIZE: &str = "M7.5 7.5h9v9h-9z";
 const RESTORE: &str = "M7 9.5h7.5V17H7zM9.5 9.5V7H17v7.5h-2.5";
 const NEW_FOLDER: &str = "M3 18V7a1 1 0 0 1 1-1h5l2 2.5h8a1 1 0 0 1 1 1V11M3 18a1 1 0 0 0 1 1h8M18 14v7M14.5 17.5h7";
+/// Buttons that cannot do anything right now.
+const OFF: Color = rgb(0xcdd5e3, 0.3);
 const CHEVRON: &str = "M10 8l4 4l-4 4";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -26,6 +30,7 @@ pub enum Do {
     Up,
     Refresh,
     NewFolder,
+    Edit(Edit),
     View,
     /// Lets the user type a path.
     Address,
@@ -40,9 +45,45 @@ pub enum Do {
     Close,
 }
 
+/// What the buttons do with the selected files.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Edit {
+    Cut,
+    Copy,
+    Paste,
+    Rename,
+    Delete,
+}
+
+impl Edit {
+    /// The name Windows has for it, the same in every language.
+    pub fn verb(self) -> &'static str {
+        match self {
+            Self::Cut => "cut",
+            Self::Copy => "copy",
+            Self::Paste => "paste",
+            Self::Rename => "rename",
+            Self::Delete => "delete",
+        }
+    }
+}
+
+/// Which of the buttons can do something right now.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Able {
+    pub cut: bool,
+    pub copy: bool,
+    pub paste: bool,
+    pub rename: bool,
+    pub delete: bool,
+}
+
 #[derive(Clone, Debug)]
 pub enum Look {
     Tool(&'static str, bool),
+    /// A button with a word next to its symbol.
+    Worded(&'static str, &'static str, bool),
+    Line,
     WindowButton(&'static str),
     Field,
     Crumb(String, bool),
@@ -75,6 +116,7 @@ pub struct Scene<'a> {
     pub forward: bool,
     pub up: bool,
     pub can_add: bool,
+    pub able: Able,
     /// The places on the left. The first list is without a heading.
     pub places: &'a [App],
     /// The number of places that are not drives.
@@ -88,6 +130,7 @@ pub struct Scene<'a> {
 }
 
 const CRUMB_FONT: Font = font(14.0, 400, Align::Center);
+const ROW_FONT: Font = font(13.0, 400, Align::Left);
 
 /// The list of files.
 pub fn list(width: f32, height: f32) -> Rect {
@@ -96,7 +139,7 @@ pub fn list(width: f32, height: f32) -> Rect {
 
 pub fn address(width: f32) -> Rect {
     let left = 12.0 + 4.0 * 36.0 + 8.0;
-    Rect::new(left, TITLE + 7.0, search(width).x - left - 88.0, 36.0)
+    Rect::new(left, TITLE + 7.0, search(width).x - left - 10.0, 36.0)
 }
 
 pub fn search(width: f32) -> Rect {
@@ -139,12 +182,26 @@ pub fn arrange(s: &Scene, painter: &Painter) -> Vec<Part> {
         add(r, Look::Tool(symbol, on), on.then_some(action));
     }
     let field = address(s.width);
-    for (i, (symbol, on, action)) in
-        [(NEW_FOLDER, s.can_add, Do::NewFolder), (symbols::GRID, true, Do::View)].into_iter().enumerate()
-    {
-        let r = Rect::new(field.right() + 8.0 + 36.0 * i as f32, TITLE + 8.0, 34.0, 34.0);
-        add(r, Look::Tool(symbol, on), on.then_some(action));
+    let row = |x: f32, w: f32| Rect::new(x, TITLE + 50.0, w, 32.0);
+    let worded = |text: &str| painter.text_width(text, ROW_FONT) + 46.0;
+    let mut x = SIDE;
+    let r = row(x, worded("New folder"));
+    add(r, Look::Worded(NEW_FOLDER, "New folder", s.can_add), s.can_add.then_some(Do::NewFolder));
+    x = r.right() + 8.0;
+    add(row(x, 1.0), Look::Line, None);
+    x += 9.0;
+    for (symbol, on, edit) in [
+        (symbols::CUT, s.able.cut, Edit::Cut),
+        (symbols::COPY, s.able.copy, Edit::Copy),
+        (symbols::PASTE, s.able.paste, Edit::Paste),
+        (symbols::PENCIL, s.able.rename, Edit::Rename),
+        (symbols::TRASH, s.able.delete, Edit::Delete),
+    ] {
+        add(row(x, 36.0), Look::Tool(symbol, on), on.then_some(Do::Edit(edit)));
+        x += 40.0;
     }
+    let w = worded("View");
+    add(row(s.width - 12.0 - w, w), Look::Worded(symbols::GRID, "View", true), Some(Do::View));
     if !s.typing_address {
         // The innermost folders matter most, so the outer ones are left out when it gets tight.
         let widths: Vec<f32> = s.crumbs.iter().map(|c| painter.text_width(c, CRUMB_FONT).min(180.0) + 18.0).collect();
@@ -209,8 +266,18 @@ pub fn paint(
                 if hot {
                     c.fill(r, 9.0, white(0.12));
                 }
-                c.symbol(symbol, r.inset(7.0), 24.0, if *on { TEXT } else { rgb(0xcdd5e3, 0.3) }, 1.9);
+                let place = Rect::new(r.center_x() - 10.0, r.center_y() - 10.0, 20.0, 20.0);
+                c.symbol(symbol, place, 24.0, if *on { TEXT } else { OFF }, 1.9);
             }
+            Look::Worded(symbol, text, on) => {
+                if hot {
+                    c.fill(r, 9.0, white(0.12));
+                }
+                let color = if *on { TEXT } else { OFF };
+                c.symbol(symbol, Rect::new(r.x + 9.0, r.center_y() - 10.0, 20.0, 20.0), 24.0, color, 1.9);
+                c.text(text, Rect::new(r.x + 36.0, r.y, r.w - 38.0, r.h), ROW_FONT, color);
+            }
+            Look::Line => c.fill(Rect::new(r.x, r.y + 6.0, r.w, r.h - 12.0), 0.0, white(0.14)),
             Look::WindowButton(symbol) => {
                 if hot {
                     let color = if p.action == Some(Do::Close) { rgb(0xd8354a, 1.0) } else { white(0.12) };
