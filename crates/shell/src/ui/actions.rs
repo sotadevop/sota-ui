@@ -535,7 +535,9 @@ fn power(what: Power) {
     use windows::Win32::System::Threading::CREATE_NO_WINDOW;
     // Windows' own tool. Apps with unsaved work can still ask, because nothing is forced.
     let shutdown = |options: &[&str]| {
-        let _ = std::process::Command::new("shutdown.exe").args(options).creation_flags(CREATE_NO_WINDOW.0).spawn();
+        if let Some(tool) = win::system_program("shutdown.exe") {
+            let _ = std::process::Command::new(tool).args(options).creation_flags(CREATE_NO_WINDOW.0).spawn();
+        }
     };
     match what {
         Power::Lock => _ = unsafe { LockWorkStation() },

@@ -1,9 +1,8 @@
 # Builds sotaUI the way a release does and tries it on a real Windows 11, with pictures.
 # It never publishes anything: no tokens or secrets are used.
 #
-# It only runs when started by hand (Actions > Build > Run workflow), because a private
-# repository has a limited number of build minutes. Building on Linux keeps the Windows part,
-# which uses them up faster, to a few minutes.
+# It only runs when started by hand (Actions > Build > Run workflow), which only people with write
+# access to this repository can do. Actions are fixed to exact versions, so nobody can swap them.
 name: Build
 
 on:
@@ -18,7 +17,9 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
 
       - name: Install the build tools
         run: |
@@ -42,7 +43,7 @@ jobs:
           ffmpeg -loglevel error -f lavfi -i testsrc2=size=1280x720:rate=25 -f lavfi -i sine=440 -t 20 -pix_fmt yuv420p "try/Video.mp4"
           ffmpeg -loglevel error -f lavfi -i sine=330 -t 95 "try/Song.mp3"
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sotaui
           path: try
@@ -54,9 +55,11 @@ jobs:
     timeout-minutes: 12
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
 
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           name: sotaui
           path: files
@@ -72,7 +75,7 @@ jobs:
 
       - name: Keep the pictures
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: try
           path: try

@@ -4,6 +4,7 @@ description = "A modern, lightweight taskbar for Windows 11, growing into a full
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 sotaui-core = { path = "../core" }

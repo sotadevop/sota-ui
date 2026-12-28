@@ -6,6 +6,7 @@ resolver = "3"
 version = "0.2.0"
 edition = "2024"
 publish = false
+license = "GPL-3.0-only"
 
 # Small and fast: one self-contained exe.
 [profile.release]

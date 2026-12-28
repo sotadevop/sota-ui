@@ -269,7 +269,7 @@ fn hidden_function(number: usize) -> Option<unsafe extern "system" fn() -> isize
     if cfg!(debug_assertions) && win::is_wine() {
         return None;
     }
-    unsafe { GetProcAddress(LoadLibraryW(w!("uxtheme.dll")).ok()?, PCSTR(number as *const u8)) }
+    unsafe { GetProcAddress(win::system_library(w!("uxtheme.dll")).ok()?, PCSTR(number as *const u8)) }
 }
 
 /// Before any window is made.

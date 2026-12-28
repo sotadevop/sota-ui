@@ -9,7 +9,7 @@ use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
-use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
+use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::UI::Shell::UrlCreateFromPathW;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::*;
@@ -53,7 +53,7 @@ fn attributes() -> Result<IMFAttributes> {
     type Startup = unsafe extern "system" fn(u32, u32) -> HRESULT;
     type Create = unsafe extern "system" fn(*mut Option<IMFAttributes>, u32) -> HRESULT;
     unsafe {
-        let library = LoadLibraryW(w!("mfplat.dll"))?;
+        let library = win::system_library(w!("mfplat.dll"))?;
         let startup = GetProcAddress(library, s!("MFStartup")).ok_or(E_NOTIMPL)?;
         let create = GetProcAddress(library, s!("MFCreateAttributes")).ok_or(E_NOTIMPL)?;
         let startup: Startup = std::mem::transmute(startup);

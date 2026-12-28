@@ -1,6 +1,6 @@
 # Builds sotaUI.exe and publishes it as a GitHub release. SotaHub offers it from there.
-# It only runs when started by hand (Actions > Release > Run workflow), to save build minutes.
-# It builds on Linux, because Windows machines use up the minutes faster.
+# It only runs when started by hand (Actions > Release > Run workflow), which only people with write
+# access to this repository can do. Actions are fixed to exact versions, so nobody can swap them.
 name: Release
 
 on:
@@ -23,7 +23,9 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
 
       - name: Work out the version
         env:
@@ -57,7 +59,7 @@ jobs:
         run: |
           cp target/x86_64-pc-windows-gnu/release/sotaui.exe sotaUI.exe
           sha256sum sotaUI.exe > SHA256SUMS.txt
-          gh release create "$TAG" sotaUI.exe SHA256SUMS.txt \
+          gh release create "$TAG" sotaUI.exe SHA256SUMS.txt THIRD-PARTY-NOTICES.txt \
             --target "$GITHUB_SHA" \
             --title "sotaUI ${TAG#v}" ${PRERELEASE:-} \
             --notes-file .github/release-notes.md

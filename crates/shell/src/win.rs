@@ -118,7 +118,7 @@ pub fn animations_on() -> bool {
 pub fn open(target: &str) -> bool {
     let ours = crate::takeover::ON.load(std::sync::atomic::Ordering::Relaxed);
     if crate::apps::is_explorer(target) {
-        return if ours { open_files(&[]) } else { run("explorer.exe", None, None) };
+        return if ours { open_files(&[]) } else { run(&crate::apps::explorer_exe(), None, None) };
     }
     if ours && std::path::Path::new(target).is_dir() {
         return open_files(&[target]);
@@ -142,7 +142,7 @@ pub fn show_in_folder(path: &str) -> bool {
     if crate::takeover::ON.load(std::sync::atomic::Ordering::Relaxed) {
         return open_files(&["--select", path]);
     }
-    run("explorer.exe", None, Some(&format!("/select,\"{path}\"")))
+    run(&crate::apps::explorer_exe(), None, Some(&format!("/select,\"{path}\"")))
 }
 
 fn run(target: &str, verb: Option<&str>, options: Option<&str>) -> bool {
@@ -207,6 +207,18 @@ pub fn pasted_text() -> Option<String> {
         let _ = CloseClipboard();
         text
     }
+}
+
+/// Loads a library that is part of Windows, and only from Windows' own folder. By default Windows
+/// looks next to the exe first, where another program could have put a file of the same name.
+pub fn system_library(name: PCWSTR) -> Result<HMODULE> {
+    use windows::Win32::System::LibraryLoader::*;
+    unsafe { LoadLibraryExW(name, None, LOAD_LIBRARY_SEARCH_SYSTEM32) }
+}
+
+/// The full address of a tool that is part of Windows, for the same reason.
+pub fn system_program(name: &str) -> Option<PathBuf> {
+    known_folder(&FOLDERID_System).map(|f| f.join(name))
 }
 
 /// Development builds are tried out with Wine, which lacks some functions of Windows.
