@@ -62,6 +62,8 @@ mod ui;
 mod views;
 #[cfg(windows)]
 mod win;
+#[cfg(windows)]
+mod worker;
 
 #[cfg(windows)]
 fn main() -> windows::core::Result<()> {
