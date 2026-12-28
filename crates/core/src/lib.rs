@@ -15,3 +15,4 @@ pub mod preview;
 pub mod svg;
 pub mod symbols;
 pub mod tray;
+pub mod tree;

@@ -25,7 +25,7 @@ is always one click away. sotaUI does not replace anything permanently.
 - **File preview:** select a file and press Space. Plays videos and music, and shows pictures, text and the
   pages of a PDF. It follows the arrow keys, can fill the screen, and moves when you drag its top. Files that are only
   in the cloud are not downloaded for it.
-- **File explorer** with tabs, search, a sidebar, and buttons to cut, copy, paste, rename and delete. It takes the place
+- **File explorer** with tabs, search, a folder tree, a details pane, and buttons to cut, copy, paste, rename and delete. It takes the place
   of the one from Windows: folders that other programs open appear in it too. The list of files is the one from Windows,
   so copying and dragging work as usual. Nothing in Windows is changed for this, and **Keys...** has a switch to get the
   old one back.

@@ -6,6 +6,7 @@ use crate::paint::*;
 use sotaui_core::config::App;
 use sotaui_core::layout::Rect;
 use sotaui_core::symbols;
+use sotaui_core::tree::Row;
 
 pub const TITLE: f32 = 44.0;
 /// The address and, below it, the row of buttons for files.
@@ -27,6 +28,7 @@ const OFF: Color = rgb(0xcdd5e3, 0.3);
 /// A window with a pane on the right.
 const DETAILS: &str = "M4 5h16v14H4zM14 5v14M16.5 9h1M16.5 12h1";
 const CHEVRON: &str = "M10 8l4 4l-4 4";
+const UNFOLDED: &str = "M8 10l4 4l4-4";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Do {
@@ -46,6 +48,8 @@ pub enum Do {
     Search,
     Crumb(usize),
     Place(usize),
+    /// Opens or closes a folder on the left.
+    Unfold(usize),
     Tab(usize),
     CloseTab(usize),
     NewTab,
@@ -103,7 +107,10 @@ pub enum Look {
     WindowButton(&'static str),
     Field,
     Crumb(String, bool),
-    Place(App, bool),
+    Place(Row, bool),
+    Fold(bool),
+    /// Where in the folders on the left the window is.
+    Bar,
     Section(&'static str),
     Tab(App, String, bool),
     Small(&'static str),
@@ -133,10 +140,10 @@ pub struct Scene<'a> {
     pub up: bool,
     pub can_add: bool,
     pub able: Able,
-    /// The places on the left. The first list is without a heading.
-    pub places: &'a [App],
-    /// The number of places that are not drives.
-    pub folders: usize,
+    /// The places on the left with the folders opened there.
+    pub rows: &'a [Row],
+    /// How many of them are scrolled out of sight.
+    pub first_row: usize,
     /// The place that is open.
     pub open: Option<usize>,
     /// The details, unless they are switched off.
@@ -154,6 +161,20 @@ const ROW_FONT: Font = font(13.0, 400, Align::Left);
 pub fn list(width: f32, height: f32, details: bool) -> Rect {
     let right = if details && has_room(width) { PANE } else { 8.0 };
     Rect::new(SIDE, TITLE + TOOLS, width - SIDE - right, height - TITLE - TOOLS - FOOT)
+}
+
+fn indent(row: &Row) -> f32 {
+    12.0 * row.depth.min(6) as f32
+}
+
+fn side_height(rows: &[Row]) -> f32 {
+    36.0 * (rows.len() + rows.iter().filter(|r| r.first_drive).count()) as f32
+}
+
+/// How far the folders on the left can be scrolled.
+pub fn last_row(rows: &[Row], height: f32) -> usize {
+    let missing = side_height(rows) - (height - TITLE - TOOLS - 10.0);
+    ((missing / 36.0).ceil().max(0.0) as usize).min(rows.len().saturating_sub(1))
 }
 
 /// In a narrow window the files need the space more than their details.
@@ -256,16 +277,27 @@ pub fn arrange(s: &Scene, painter: &Painter) -> Vec<Part> {
     add(field, Look::Field, Some(Do::Search));
 
     let mut y = TITLE + TOOLS + 2.0;
-    for (i, place) in s.places.iter().enumerate() {
-        if i == s.folders {
+    let top = y;
+    for (i, row) in s.rows.iter().enumerate().skip(s.first_row) {
+        if row.first_drive {
             add(Rect::new(20.0, y + 8.0, SIDE - 32.0, 26.0), Look::Section("This PC"), None);
             y += 36.0;
         }
         if y + 34.0 > s.height - 8.0 {
             break;
         }
-        add(Rect::new(8.0, y, SIDE - 16.0, 34.0), Look::Place(place.clone(), s.open == Some(i)), Some(Do::Place(i)));
+        if let Some(opened) = row.opened {
+            add(Rect::new(10.0 + indent(row), y + 6.0, 20.0, 22.0), Look::Fold(opened), Some(Do::Unfold(i)));
+        }
+        add(Rect::new(8.0, y, SIDE - 16.0, 34.0), Look::Place(row.clone(), s.open == Some(i)), Some(Do::Place(i)));
         y += 36.0;
+    }
+    let last = last_row(s.rows, s.height);
+    if last > 0 {
+        let space = s.height - 8.0 - top;
+        let long = (space * space / side_height(s.rows)).max(30.0);
+        let way = s.first_row as f32 / last as f32;
+        add(Rect::new(SIDE - 6.0, top + (space - long) * way, 3.0, long), Look::Bar, None);
     }
     add(Rect::new(SIDE + 8.0, s.height - FOOT, 400.0, FOOT), Look::Foot(s.foot.into()), None);
 
@@ -373,15 +405,23 @@ pub fn paint(
                     c.symbol(CHEVRON, Rect::new(r.right() - 1.0, r.center_y() - 8.0, 16.0, 16.0), 24.0, rgb(0xcdd5e3, 0.6), 1.8);
                 }
             }
-            Look::Place(app, open) => {
+            Look::Fold(opened) => {
+                let place = Rect::new(r.center_x() - 7.0, r.center_y() - 7.0, 14.0, 14.0);
+                let symbol = if *opened { UNFOLDED } else { CHEVRON };
+                c.symbol(symbol, place, 24.0, if hot { TEXT } else { rgb(0xcdd5e3, 0.55) }, 2.4);
+            }
+            Look::Bar => c.fill(r, 1.5, white(0.22)),
+            Look::Place(row, open) => {
+                let left = r.x + indent(row);
                 if *open || hot {
                     c.fill(r, 9.0, white(if *open { 0.13 } else { 0.07 }));
                 }
                 if *open {
                     c.fill(Rect::new(r.x, r.center_y() - 8.0, 3.0, 16.0), 1.5, ACCENT);
                 }
-                icon(c, app, Rect::new(r.x + 12.0, r.center_y() - 10.0, 20.0, 20.0));
-                c.text(&app.name, Rect::new(r.x + 42.0, r.y, r.w - 50.0, r.h), font(14.0, 400, Align::Left), TEXT);
+                icon(c, &row.app, Rect::new(left + 26.0, r.center_y() - 10.0, 20.0, 20.0));
+                let text = Rect::new(left + 54.0, r.y, r.right() - left - 62.0, r.h);
+                c.text(&row.app.name, text, font(14.0, 400, Align::Left), TEXT);
             }
             Look::Section(text) => c.text(text, r, font(12.0, 600, Align::Left), TEXT_SOFT),
             Look::Tab(app, name, current) => {

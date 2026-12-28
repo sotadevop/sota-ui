@@ -23,15 +23,18 @@ use look::{Able, Do, Edit, Part, Scene};
 use sotaui_core::address;
 use sotaui_core::config::{App, FilesConfig};
 use sotaui_core::layout::Rect;
+use sotaui_core::tree::{Row, Tree};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::os::windows::fs::MetadataExt;
 use std::rc::Rc;
+use std::sync::mpsc::{Receiver, Sender, channel};
 use tab::Tab;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
-use windows::Win32::Storage::FileSystem::GetLogicalDrives;
+use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_SYSTEM, GetLogicalDrives};
 use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
 use windows::Win32::System::DataExchange::IsClipboardFormatAvailable;
 use windows::Win32::System::Diagnostics::Debug::MessageBeep;
@@ -55,6 +58,7 @@ const WM_ICONS: u32 = WM_APP + 1;
 const WM_MOVED: u32 = WM_APP + 2;
 const WM_PREPARE: u32 = WM_APP + 3;
 const WM_DETAILS: u32 = WM_APP + 4;
+const WM_FOLDERS: u32 = WM_APP + 5;
 const TIMER_FOOT: usize = 1;
 const TIMER_RENAME: usize = 2;
 const TIMER_SELECT: usize = 3;
@@ -68,6 +72,9 @@ pub enum Event {
     Arrived(IShellItem),
     Failed,
 }
+
+/// A folder, and the folders in it.
+type Inside = (String, Vec<App>);
 
 struct Files {
     window: HWND,
@@ -97,6 +104,11 @@ struct Files {
     /// A file to select once the list has it, and how often that was tried.
     select: RefCell<Option<(std::path::PathBuf, u32)>>,
     prepared: Cell<Option<menu::Prepared>>,
+    /// The folders that are open on the left, and the lines this makes.
+    tree: RefCell<Tree>,
+    rows: RefCell<Vec<Row>>,
+    first_row: Cell<usize>,
+    folders_read: (Sender<Inside>, Receiver<Inside>),
     options: RefCell<FilesConfig>,
     details: Details,
     /// The file whose details were asked for last.
@@ -262,6 +274,10 @@ impl Files {
                 new_folder: Default::default(),
                 select: Default::default(),
                 prepared: Default::default(),
+                tree: Default::default(),
+                rows: Default::default(),
+                first_row: Cell::new(0),
+                folders_read: channel(),
                 options: RefCell::new(FilesConfig::load(&options_file())),
                 details: Details::new(teller(WM_DETAILS)),
                 detailed: Default::default(),
@@ -415,6 +431,18 @@ impl Files {
             }
         }
         *self.places.borrow_mut() = places;
+    }
+
+    /// Reads which folders are in a folder. Disks can be slow, so it happens in the background.
+    fn read_folders(&self, path: String) {
+        let (send, window) = (self.folders_read.0.clone(), self.window.0 as isize);
+        std::thread::spawn(move || {
+            let folders = folders_in(&path);
+            let _ = send.send((path, folders));
+            unsafe {
+                let _ = PostMessageW(Some(HWND(window as _)), WM_FOLDERS, WPARAM(0), LPARAM(0));
+            }
+        });
     }
 
     /// The current tab shows something else now.
@@ -651,7 +679,9 @@ impl Files {
         let crumbs: Vec<String> =
             tab.as_ref().map(|t| t.crumbs.borrow().iter().map(|c| c.0.clone()).collect()).unwrap_or_default();
         let here = tabs.get(self.current.get()).map(|t| t.target.clone()).unwrap_or_default();
-        let places = self.places.borrow();
+        *self.rows.borrow_mut() = self.tree.borrow().rows(&self.places.borrow(), self.folders.get());
+        let rows = self.rows.borrow();
+        self.first_row.set(self.first_row.get().min(look::last_row(&rows, height)));
         let facts = self.facts.borrow();
         let parts = look::arrange(
             &Scene {
@@ -666,9 +696,9 @@ impl Files {
                 up: tab.as_ref().is_some_and(|t| t.has_parent()),
                 can_add: tab.as_ref().is_some_and(|t| !t.path.borrow().is_empty()),
                 able: self.able.get(),
-                open: places.iter().position(|p| p.target.eq_ignore_ascii_case(&here)),
-                places: &places,
-                folders: self.folders.get(),
+                open: rows.iter().position(|r| r.app.target.eq_ignore_ascii_case(&here)),
+                rows: &rows,
+                first_row: self.first_row.get(),
                 details: self.options.borrow().details.then_some(&*facts),
                 foot: &self.foot.borrow(),
                 typing_address: self.typing_address.get(),
@@ -774,6 +804,8 @@ impl Files {
             Do::Refresh => {
                 self.detailed.borrow_mut().clear();
                 self.load_places();
+                let opened = self.tree.borrow().opened();
+                opened.into_iter().for_each(|path| self.read_folders(path));
                 unsafe {
                     if let Some(view) = tab.view().and_then(|v| v.cast::<IShellView>().ok()) {
                         let _ = view.Refresh();
@@ -797,8 +829,15 @@ impl Files {
                 self.go(&tab, target, new_tab);
             }
             Do::Place(i) => {
-                let target = self.places.borrow().get(i).and_then(|p| item(&p.target));
+                let target = self.rows.borrow().get(i).and_then(|r| item(&r.app.target));
                 self.go(&tab, target, new_tab);
+            }
+            Do::Unfold(i) => {
+                let Some(path) = self.rows.borrow().get(i).map(|r| r.app.target.clone()) else { return };
+                if self.tree.borrow_mut().toggle(&path) {
+                    self.read_folders(path);
+                }
+                self.arrange();
             }
             Do::Tab(i) if new_tab => self.close_tab(i),
             Do::Tab(i) => self.show_tab(i),
@@ -1028,6 +1067,24 @@ impl Files {
             }
             WM_NCRBUTTONUP if w.0 as u32 == HTCAPTION => self.window_menu(POINT { x, y }),
             WM_ICONS => self.take_icons(),
+            WM_FOLDERS => {
+                while let Ok((path, folders)) = self.folders_read.1.try_recv() {
+                    self.tree.borrow_mut().fill(&path, folders);
+                }
+                self.arrange();
+            }
+            WM_MOUSEWHEEL => {
+                let mut p = POINT { x, y };
+                unsafe {
+                    let _ = ScreenToClient(self.window, &mut p);
+                }
+                if p.x < (look::SIDE * self.scale.get()) as i32 {
+                    let up = (w.0 >> 16) as i16 > 0;
+                    let first = self.first_row.get();
+                    self.first_row.set(if up { first.saturating_sub(2) } else { first + 2 });
+                    self.arrange();
+                }
+            }
             WM_DETAILS => self.take_details(),
             WM_PREPARE => self.prepare_menu(),
             WM_MOVED => {
@@ -1184,6 +1241,35 @@ fn parsing_name(item: &IShellItem) -> Option<String> {
 
 fn file_path(item: &IShellItem) -> Option<String> {
     unsafe { item.GetDisplayName(SIGDN_FILESYSPATH).ok().and_then(|t| win::take(t)) }
+}
+
+/// The folders in a folder, in the order Windows' own explorer has them.
+fn folders_in(path: &str) -> Vec<App> {
+    let Ok(inside) = std::fs::read_dir(path) else { return Vec::new() };
+    let hidden = FILE_ATTRIBUTE_HIDDEN.0 | FILE_ATTRIBUTE_SYSTEM.0;
+    let mut out: Vec<App> = inside
+        .flatten()
+        .filter(|f| f.metadata().is_ok_and(|m| m.is_dir() && m.file_attributes() & hidden == 0))
+        .map(|f| App { name: f.file_name().to_string_lossy().into_owned(), target: f.path().to_string_lossy().into_owned() })
+        .collect();
+    out.sort_by_cached_key(|f| Name(win::wide(&f.name)));
+    out
+}
+
+/// A name that is compared the way Windows does it: "File 9" comes before "File 10".
+#[derive(PartialEq, Eq)]
+struct Name(Vec<u16>);
+
+impl Ord for Name {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        unsafe { StrCmpLogicalW(PCWSTR(self.0.as_ptr()), PCWSTR(other.0.as_ptr())) }.cmp(&0)
+    }
+}
+
+impl PartialOrd for Name {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
 }
 
 fn options_file() -> std::path::PathBuf {

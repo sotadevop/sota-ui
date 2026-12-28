@@ -1,5 +1,12 @@
 New in this version:
 
+- **File explorer:** a details pane shows a picture and facts about the selected file, such as the size of a photo. The **Details** button hides it.
+- **File explorer:** the folders on the left can be opened in place with the small arrows.
+- "Show the desktop" works again when another program asks for it.
+- The preview says so when a song cannot play because there are no speakers or headphones.
+
+New in 0.2.0-beta.2:
+
 - The bar no longer pops up and down while the mouse rests at the bottom edge.
 - Right-click menus on the desktop, in the file explorer and on the bar open without a delay.
 - **File explorer:** buttons to cut, copy, paste, rename and delete.

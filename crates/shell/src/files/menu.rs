@@ -231,7 +231,7 @@ impl Files {
             let _ = ClientToScreen(self.window, &mut at);
         }
         let folder = match action {
-            Do::Place(i) => self.places.borrow().get(i).and_then(|p| item(&p.target)),
+            Do::Place(i) | Do::Unfold(i) => self.rows.borrow().get(i).and_then(|r| item(&r.app.target)),
             Do::Crumb(i) => self.tab().and_then(|t| t.crumbs.borrow().get(i).map(|c| c.1.clone())),
             Do::Tab(i) | Do::CloseTab(i) => return self.tab_menu(i, at),
             _ => return,
