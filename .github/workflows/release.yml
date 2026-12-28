@@ -1,7 +1,8 @@
 # Builds sotaUI.exe and publishes it as a GitHub release. SotaHub offers it from there.
-# It runs when a version tag like v0.2.0 or v0.2.0-beta.3 is pushed, or by hand (Actions > Release
-# > Run workflow). Only people with write access to this repository can do either; pull requests of
-# others do not start it. Actions are fixed to exact versions, so nobody can swap them.
+# The Build workflow starts it for a new version in .github/version, once that has passed its test
+# on Windows. It can also be started by hand (Actions > Release > Run workflow). Only people with
+# write access to this repository can do either; pull requests of others do not start it.
+# Actions are fixed to exact versions, so nobody can swap them.
 name: Release
 
 on:
@@ -12,8 +13,12 @@ on:
         type: choice
         options: [beta, stable]
         default: beta
-  push:
-    tags: ['v[0-9]+.[0-9]+.[0-9]+', 'v[0-9]+.[0-9]+.[0-9]+-beta.[0-9]+']
+  workflow_call:
+    inputs:
+      version:
+        description: 'What to publish, like 0.2.0 or 0.2.0-beta.3'
+        type: string
+        required: true
 
 permissions:
   contents: write # needed to create the tag and the release; nothing else
@@ -34,14 +39,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           KIND: ${{ inputs.kind }}
+          WANTED: ${{ inputs.version }}
         run: |
-          if [ "$GITHUB_REF_TYPE" = tag ]; then
-            tag=$GITHUB_REF_NAME
+          if [ -n "$WANTED" ]; then
+            tag=v$WANTED
             version=$(grep -m1 -oP '^version = "\K[^"]+' Cargo.toml)
             case "$tag" in
               "v$version") KIND=stable ;;
               "v$version-beta."*) KIND=beta ;;
-              *) echo "The tag $tag does not fit version $version in Cargo.toml." >&2; exit 1 ;;
+              *) echo "$tag does not fit version $version in Cargo.toml." >&2; exit 1 ;;
             esac
           else
             gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name' > "$RUNNER_TEMP/tags"

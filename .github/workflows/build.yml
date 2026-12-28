@@ -1,5 +1,6 @@
 # Builds sotaUI the way a release does and tries it on a real Windows 11, with pictures.
-# It never publishes anything: no tokens or secrets are used.
+# On main, a new version in .github/version is published afterwards if all of that went well.
+# Everything before that step can only read this repository.
 #
 # It runs when the app changes on main or on a branch named try/..., or by hand (Actions > Build > Run workflow). Only people
 # with write access to this repository can do either; pull requests of others do not start it.
@@ -10,7 +11,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main, 'try/**']
-    paths: ['crates/**', 'scripts/**', 'Cargo.*', 'rust-toolchain.toml', '.cargo/**', '.github/workflows/build.yml', '.github/check-exe.sh']
+    paths: ['crates/**', 'scripts/**', 'Cargo.*', 'rust-toolchain.toml', '.cargo/**', '.github/workflows/build.yml', '.github/check-exe.sh', '.github/version']
 
 # A newer push makes the test of an older one pointless.
 concurrency:
@@ -89,3 +90,39 @@ jobs:
           name: try
           path: try
           retention-days: 3
+
+  # Is the version in .github/version new?
+  version:
+    needs: try
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      new: ${{ steps.look.outputs.new }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Look for it among the releases
+        id: look
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(cat .github/version)
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name' > "$RUNNER_TEMP/tags"
+          if grep -qxF "v$version" "$RUNNER_TEMP/tags"; then
+            echo "$version is published already."
+          else
+            echo "new=$version" >> "$GITHUB_OUTPUT"
+          fi
+
+  release:
+    needs: version
+    if: needs.version.outputs.new != ''
+    permissions:
+      contents: write # needed to create the tag and the release; nothing else
+    uses: ./.github/workflows/release.yml
+    with:
+      version: ${{ needs.version.outputs.new }}
