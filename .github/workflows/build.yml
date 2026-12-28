@@ -1,12 +1,21 @@
 # Builds sotaUI the way a release does and tries it on a real Windows 11, with pictures.
 # It never publishes anything: no tokens or secrets are used.
 #
-# It only runs when started by hand (Actions > Build > Run workflow), which only people with write
-# access to this repository can do. Actions are fixed to exact versions, so nobody can swap them.
+# It runs when the app changes on main, or by hand (Actions > Build > Run workflow). Only people
+# with write access to this repository can do either; pull requests of others do not start it.
+# Actions are fixed to exact versions, so nobody can swap them.
 name: Build
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['crates/**', 'scripts/**', 'Cargo.*', 'rust-toolchain.toml', '.cargo/**', '.github/workflows/build.yml', '.github/check-exe.sh']
+
+# A newer push makes the test of an older one pointless.
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read

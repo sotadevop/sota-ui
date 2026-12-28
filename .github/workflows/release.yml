@@ -1,6 +1,7 @@
 # Builds sotaUI.exe and publishes it as a GitHub release. SotaHub offers it from there.
-# It only runs when started by hand (Actions > Release > Run workflow), which only people with write
-# access to this repository can do. Actions are fixed to exact versions, so nobody can swap them.
+# It runs when a version tag like v0.2.0 or v0.2.0-beta.3 is pushed, or by hand (Actions > Release
+# > Run workflow). Only people with write access to this repository can do either; pull requests of
+# others do not start it. Actions are fixed to exact versions, so nobody can swap them.
 name: Release
 
 on:
@@ -11,6 +12,8 @@ on:
         type: choice
         options: [beta, stable]
         default: beta
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+', 'v[0-9]+.[0-9]+.[0-9]+-beta.[0-9]+']
 
 permissions:
   contents: write # needed to create the tag and the release; nothing else
@@ -32,8 +35,18 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           KIND: ${{ inputs.kind }}
         run: |
-          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name' > "$RUNNER_TEMP/tags"
-          tag=$(.github/next-tag.sh "$KIND" < "$RUNNER_TEMP/tags")
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            tag=$GITHUB_REF_NAME
+            version=$(grep -m1 -oP '^version = "\K[^"]+' Cargo.toml)
+            case "$tag" in
+              "v$version") KIND=stable ;;
+              "v$version-beta."*) KIND=beta ;;
+              *) echo "The tag $tag does not fit version $version in Cargo.toml." >&2; exit 1 ;;
+            esac
+          else
+            gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name' > "$RUNNER_TEMP/tags"
+            tag=$(.github/next-tag.sh "$KIND" < "$RUNNER_TEMP/tags")
+          fi
           echo "TAG=$tag" >> "$GITHUB_ENV"
           if [ "$KIND" = beta ]; then echo "PRERELEASE=--prerelease" >> "$GITHUB_ENV"; fi
 
