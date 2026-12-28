@@ -195,9 +195,9 @@ foreach ($i in 1..3) {
 # The menu on the desktop.
 $shell.MinimizeAll(); Start-Sleep 2; Write-Host "windows left by 'show desktop' with sotaUI: $([Win]::Open())"
 [Win]::Minimize(); Start-Sleep 1
-foreach ($x in 420, 500, 560) {
+foreach ($x in 620, 680, 740) {
   $before = Count 'sotaUI'; [Win]::Click($x, 420, $true); Write-Host "menu of the desktop: there $(Wait-New $before) ms after letting go"
-  Start-Sleep 1; if ($x -ne 560) { [Win]::Press(0x1B); Start-Sleep 1 }
+  Start-Sleep 1; if ($x -ne 740) { [Win]::Press(0x1B); Start-Sleep 1 }
 }
 [Win]::Press(0x28); [Win]::Press(0x27); Start-Sleep 1; Picture '12-desktop-menu'
 [Win]::Press(0x1B); [Win]::Press(0x1B); Start-Sleep 1

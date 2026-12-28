@@ -5,14 +5,14 @@
 
 use crate::apps;
 use crate::win;
+use crate::worker::{Questions, Worker};
 use sotaui_core::config::App;
 use sotaui_core::find;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_SYSTEM};
-use windows::Win32::System::Com::*;
 use windows::Win32::UI::Shell::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,34 +53,30 @@ pub enum Answer {
 }
 
 pub struct Catalog {
-    ask: Sender<Ask>,
+    worker: Worker<Ask>,
     pub answers: Receiver<Answer>,
 }
 
 impl Catalog {
     /// `ready` is called on the other thread whenever something arrived in `answers`.
     pub fn new(ready: impl Fn() + Send + 'static) -> Self {
-        let (ask, asked) = channel();
         let (send, answers) = channel();
-        std::thread::spawn(move || {
-            unsafe {
-                let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-            }
+        let worker = Worker::new(move |asked| {
             run(&asked, |answer| {
                 let ok = send.send(answer).is_ok();
                 ready();
                 ok
             });
         });
-        Self { ask, answers }
+        Self { worker, answers }
     }
 
     pub fn ask(&self, ask: Ask) {
-        let _ = self.ask.send(ask);
+        self.worker.ask(ask);
     }
 }
 
-fn run(asked: &Receiver<Ask>, tell: impl Fn(Answer) -> bool) {
+fn run(asked: &Questions<Ask>, tell: impl Fn(Answer) -> bool) {
     let mut apps = Arc::new(Vec::new());
     let mut files: Option<Files> = None;
     let mut typed = String::new();
@@ -88,15 +84,15 @@ fn run(asked: &Receiver<Ask>, tell: impl Fn(Answer) -> bool) {
         // While the file list is not complete, look for new questions but do not wait for them.
         let walking = files.as_ref().is_some_and(|f| !f.waiting.is_empty());
         let next = if walking {
-            match asked.try_recv() {
+            match asked.try_next() {
                 Ok(ask) => Some(ask),
                 Err(TryRecvError::Empty) => None,
                 Err(TryRecvError::Disconnected) => return,
             }
         } else {
-            match asked.recv() {
-                Ok(ask) => Some(ask),
-                Err(_) => return,
+            match asked.next() {
+                Some(ask) => Some(ask),
+                None => return,
             }
         };
         let ok = match next {

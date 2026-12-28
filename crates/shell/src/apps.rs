@@ -2,6 +2,7 @@
 
 use crate::paint::bitmap_info;
 use crate::win;
+use crate::worker::Worker;
 use sotaui_core::config::App;
 use sotaui_core::glass::Image;
 use sotaui_core::icon;
@@ -430,20 +431,16 @@ pub fn decode(
 
 /// Loads icons on a second thread, so a slow disk never freezes the bar.
 pub struct Loader {
-    ask: std::sync::mpsc::Sender<(String, String, i32, bool)>,
+    worker: Worker<(String, String, i32, bool)>,
     pub done: std::sync::mpsc::Receiver<(String, Option<Image>)>,
 }
 
 impl Loader {
     /// `ready` is called on the other thread whenever something arrived in `done`.
     pub fn new(ready: impl Fn() + Send + 'static) -> Self {
-        let (ask, asked) = std::sync::mpsc::channel::<(String, String, i32, bool)>();
         let (send, done) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            unsafe {
-                let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-            }
-            for (key, target, size, is_picture) in asked {
+        let worker = Worker::<(String, String, i32, bool)>::new(move |asked| {
+            while let Some((key, target, size, is_picture)) = asked.next() {
                 let image = load_icon(&target, size, is_picture);
                 if send.send((key, image)).is_err() {
                     break;
@@ -451,11 +448,11 @@ impl Loader {
                 ready();
             }
         });
-        Self { ask, done }
+        Self { worker, done }
     }
 
     /// The answer comes back in `done` together with `key`.
     pub fn load(&self, key: &str, target: &str, size: i32, is_picture: bool) {
-        let _ = self.ask.send((key.to_string(), target.to_string(), size, is_picture));
+        self.worker.ask((key.to_string(), target.to_string(), size, is_picture));
     }
 }

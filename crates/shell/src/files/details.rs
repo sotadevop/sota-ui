@@ -4,13 +4,13 @@
 //! Which facts matter for a kind of file is decided by Windows, and so are their names, in the
 //! user's language. Reading them can take a while, so it happens on a thread of its own.
 
+use crate::worker::Worker;
 use crate::{apps, preview, win};
 use sotaui_core::glass::Image;
 use std::path::Path;
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, channel};
 use windows::Win32::Foundation::*;
 use windows::Win32::Storage::EnhancedStorage::*;
-use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 use windows::Win32::UI::Shell::PropertiesSystem::*;
 use windows::Win32::UI::Shell::*;
 use windows::core::*;
@@ -28,21 +28,17 @@ pub struct Facts {
 }
 
 pub struct Details {
-    ask: Sender<(String, i32)>,
+    worker: Worker<(String, i32)>,
     pub answers: Receiver<(Facts, Option<Image>)>,
 }
 
 impl Details {
     pub fn new(ready: impl Fn() + Send + 'static) -> Self {
-        let (ask, asked) = channel::<(String, i32)>();
         let (send, answers) = channel();
-        std::thread::spawn(move || {
-            unsafe {
-                let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-            }
-            while let Ok(mut next) = asked.recv() {
+        let worker = Worker::<(String, i32)>::new(move |asked| {
+            while let Some(mut next) = asked.next() {
                 // Somebody who holds an arrow key only wants to see the last file.
-                while let Ok(newer) = asked.try_recv() {
+                while let Ok(newer) = asked.try_next() {
                     next = newer;
                 }
                 if send.send(load(&next.0, next.1)).is_err() {
@@ -51,12 +47,12 @@ impl Details {
                 ready();
             }
         });
-        Self { ask, answers }
+        Self { worker, answers }
     }
 
     /// The picture is made about `size` pixels large.
     pub fn ask(&self, path: &str, size: i32) {
-        let _ = self.ask.send((path.into(), size));
+        self.worker.ask((path.into(), size));
     }
 }
 

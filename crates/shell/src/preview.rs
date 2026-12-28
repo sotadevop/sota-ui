@@ -2,6 +2,7 @@
 //!
 //! All of it happens on a thread of its own. Files are only read here, never run.
 
+use crate::worker::Worker;
 use crate::{apps, selection, status, win};
 use sotaui_core::glass::Image;
 use sotaui_core::preview;
@@ -10,10 +11,9 @@ use std::io::Read;
 use std::os::windows::fs::MetadataExt;
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, channel};
 use std::time::UNIX_EPOCH;
 use windows::Win32::Foundation::HWND;
-use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 
 /// As much of a text file as is read: about five thousand lines.
 const TEXT: usize = 256 * 1024;
@@ -59,20 +59,16 @@ pub enum Answer {
 }
 
 pub struct Previews {
-    ask: Sender<(Ask, u32)>,
+    worker: Worker<(Ask, u32)>,
     pub answers: Receiver<Answer>,
 }
 
 impl Previews {
     pub fn new(ready: impl Fn() + Send + 'static) -> Self {
-        let (ask, asked) = channel::<(Ask, u32)>();
         let (send, answers) = channel();
-        std::thread::spawn(move || {
-            unsafe {
-                let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-            }
+        let worker = Worker::<(Ask, u32)>::new(move |asked| {
             let mut shown = String::new();
-            for (what, size) in asked {
+            while let Some((what, size)) = asked.next() {
                 let answer = match what {
                     Ask::Forget => {
                         shown.clear();
@@ -95,12 +91,12 @@ impl Previews {
                 ready();
             }
         });
-        Self { ask, answers }
+        Self { worker, answers }
     }
 
     /// Pictures are made at most `size` pixels large.
     pub fn ask(&self, what: Ask, size: u32) {
-        let _ = self.ask.send((what, size));
+        self.worker.ask((what, size));
     }
 }
 
