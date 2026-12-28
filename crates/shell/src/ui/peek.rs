@@ -151,7 +151,7 @@ impl Ui {
         }
     }
 
-    pub(super) fn media_news(&mut self, event: u32) {
+    pub(super) fn media_news(&mut self, event: u32, code: u32) {
         use windows::Win32::Media::MediaFoundation::*;
         let Some(playback) = &mut self.peek.playback else { return };
         match MF_MEDIA_ENGINE_EVENT(event as i32) {
@@ -161,7 +161,7 @@ impl Ui {
                     // Its picture is still better than nothing.
                     let video = matches!(inside, Inside::Media(m) if m.video);
                     let still = video && self.peek.picture.is_some();
-                    *inside = if still { Inside::Picture } else { Inside::Icon("Windows cannot play this file") };
+                    *inside = if still { Inside::Picture } else { Inside::Icon(playback::problem(HRESULT(code as i32))) };
                 }
                 return self.update_if(Shows::Preview);
             }
@@ -191,9 +191,9 @@ impl Ui {
                     p.settled = false; // puts the video in its place
                 }
             }
-            Err(_) => {
+            Err(e) => {
                 if let Some((_, inside)) = &mut self.peek.file {
-                    *inside = Inside::Icon("Windows cannot play this file");
+                    *inside = Inside::Icon(playback::problem(e.code()));
                 }
                 self.update_if(Shows::Preview);
             }

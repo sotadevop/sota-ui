@@ -22,12 +22,18 @@ pub struct Playback {
     shown: bool,
 }
 
+/// What an error of the player means, in words for people.
+pub fn problem(code: HRESULT) -> &'static str {
+    // Windows plays a video without speakers, but not a song.
+    if code == MF_E_NO_AUDIO_PLAYBACK_DEVICE { "No speakers or headphones found" } else { "Windows cannot play this file" }
+}
+
 /// The player calls this on threads of its own, so it only passes a message on.
 #[implement(IMFMediaEngineNotify)]
 struct Listener(isize);
 
 impl IMFMediaEngineNotify_Impl for Listener_Impl {
-    fn EventNotify(&self, event: u32, _: usize, _: u32) -> Result<()> {
+    fn EventNotify(&self, event: u32, _: usize, code: u32) -> Result<()> {
         // Leaves out the time, which is asked for regularly anyway.
         const NEWS: [MF_MEDIA_ENGINE_EVENT; 7] = [
             MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA,
@@ -40,7 +46,7 @@ impl IMFMediaEngineNotify_Impl for Listener_Impl {
         ];
         if NEWS.contains(&MF_MEDIA_ENGINE_EVENT(event as i32)) {
             unsafe {
-                let _ = PostMessageW(Some(HWND(self.0 as _)), WM_MEDIA, WPARAM(event as usize), LPARAM(0));
+                let _ = PostMessageW(Some(HWND(self.0 as _)), WM_MEDIA, WPARAM(event as usize), LPARAM(code as isize));
             }
         }
         Ok(())

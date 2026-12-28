@@ -33,6 +33,17 @@ public static class Win {
       if (s.ToString() == kind && IsWindowVisible(h) && a.b - a.t > 20) all.Add(h); return true; }, IntPtr.Zero);
     return all.ToArray();
   }
+  [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
+  [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int n);
+  [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h, int n);
+  // Normal windows with a title bar that are not minimized.
+  static System.Collections.Generic.List<IntPtr> Normal() {
+    var all = new System.Collections.Generic.List<IntPtr>();
+    EnumWindows((h, l) => { if (IsWindowVisible(h) && !IsIconic(h) && (GetWindowLong(h, -16) & 0x20000) != 0 && Title(h) != "") all.Add(h); return true; }, IntPtr.Zero);
+    return all;
+  }
+  public static string Open() { var t = new System.Collections.Generic.List<string>(); foreach (var h in Normal()) t.Add(Title(h)); return t.Count + " " + string.Join(", ", t); }
+  public static void Minimize() { foreach (var h in Normal()) ShowWindow(h, 6); }
   public static string Title(IntPtr h) { var s = new System.Text.StringBuilder(200); GetWindowText(h, s, 200); return s.ToString(); }
   public static void Click(int x, int y, bool right) {
     SetCursorPos(x, y); System.Threading.Thread.Sleep(150); mouse_event(right ? 8u : 2u, 0, 0, 0, IntPtr.Zero);
@@ -59,6 +70,13 @@ function Expect($what, $is, $want) {
   if ($is -ne $want) { Picture 'failed'; throw "$what is '$is' but should be '$want'" }
   Write-Host "ok: $what is $is"
 }
+# Which program opened a console window.
+function Consoles {
+  $all = Get-CimInstance Win32_Process
+  $all | Where-Object Name -in 'wsl.exe', 'WindowsTerminal.exe', 'OpenConsole.exe' | ForEach-Object {
+    $parent = $_.ParentProcessId; Write-Host "console: $($_.Name), started by $(($all | Where-Object ProcessId -eq $parent).Name) at $($_.CreationDate.ToString('HH:mm:ss')), now $(Get-Date -Format HH:mm:ss)" }
+}
+function Threads($p) { $t = @{}; $p.Refresh(); foreach ($i in $p.Threads) { $t[$i.Id] = $i.TotalProcessorTime.TotalMilliseconds }; $t }
 function Start-Ui { $p = Start-Process $Exe -PassThru; Start-Sleep 6; if ($p.HasExited) { throw "sotaUI stopped by itself, code $($p.ExitCode)" }; $p }
 
 # A new Windows asks about privacy settings over the whole screen, which hides everything else.
@@ -67,25 +85,38 @@ New-Item -Force $oobe | Out-Null
 Set-ItemProperty $oobe DisablePrivacyExperience 1 -Type DWord
 Get-Process WWAHost, CloudExperienceHost* -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "closed: $($_.Name)"; $_ | Stop-Process -Force -ErrorAction SilentlyContinue }
 Start-Sleep 2; Picture '0-start'
-# If it is still there, its button has to be pressed twice. On the desktop these keys do nothing.
-[Win]::Press(0x23); [Win]::Press(0x20); Start-Sleep 3; [Win]::Press(0x20); Start-Sleep 2
+# If it is still there, its button has to be pressed twice. Otherwise only Start may be open.
+if (Get-Process WWAHost, CloudExperienceHost* -ErrorAction SilentlyContinue) {
+  [Win]::Press(0x23); [Win]::Press(0x20); Start-Sleep 3; [Win]::Press(0x20); Start-Sleep 2
+}
+if ([Win]::Title([Win]::GetForegroundWindow()) -in 'Start', 'Search') { [Win]::Press(0x1B); Start-Sleep 1 }
 
 $failed = $false
 try {
 if (-not (Get-Process explorer -ErrorAction SilentlyContinue)) { Start-Process explorer; Start-Sleep 8 }
 $state = [Win]::State()
 Write-Host "Windows taskbar visible: $(Taskbar), state $state"
+Write-Host "sound devices: $(@(Get-CimInstance Win32_SoundDevice).Count) (without one, songs cannot play)"
 Expect 'taskbar at the start' (Taskbar) $true
 Start-Process notepad; Start-Sleep 3
 Picture '1-before'
+Consoles
+$shell = New-Object -ComObject Shell.Application
+$shell.MinimizeAll(); Start-Sleep 2; Write-Host "windows left by 'show desktop' without sotaUI: $([Win]::Open())"
+$shell.UndoMinimizeAll(); Start-Sleep 1
 
 $p = Start-Ui
 Picture '2-running'
 Expect 'taskbar while sotaUI runs' (Taskbar) $false
 $p.Refresh()
-$cpu = $p.TotalProcessorTime.TotalMilliseconds; Start-Sleep 10; $p.Refresh()
+Consoles
+$cpu = $p.TotalProcessorTime.TotalMilliseconds; $threads = Threads $p; Start-Sleep 10; $p.Refresh()
 Write-Host ("memory: {0:N1} MB private, {1:N1} MB working set" -f ($p.PrivateMemorySize64 / 1MB), ($p.WorkingSet64 / 1MB))
 Write-Host ("processor time in 10 idle seconds: {0:N0} ms" -f ($p.TotalProcessorTime.TotalMilliseconds - $cpu))
+
+$now = Threads $p
+$now.Keys | Where-Object { $now[$_] -gt $threads[$_] } | ForEach-Object { Write-Host "  thread ${_}: $($now[$_] - $threads[$_]) ms, $($now[$_]) ms in all" }
+Get-Process sotaui | ForEach-Object { Write-Host ("  copy {0}: {1:N1} MB private" -f $_.Id, ($_.PrivateMemorySize64 / 1MB)) }
 
 Stop-Process -Id $p.Id -Force; Start-Sleep 3
 Expect 'taskbar after sotaUI was killed' (Taskbar) $true
@@ -129,13 +160,15 @@ $files = Front 'sotaUI files'
 if ($files) { [Win]::MoveWindow($files, 10, 10, 960, 620, $true) | Out-Null }
 Start-Sleep 2; Picture '4-explorer'
 [Win]::Press(0x24); Start-Sleep 1; [Win]::Press(0x28); Start-Sleep 1; Picture '5-selected'
-$before = Count 'sotaUI'; [Win]::Press(0x5D); Write-Host "menu of a file: there after $(Wait-New $before) ms"
-Start-Sleep 1; Picture '6-menu'; [Win]::Press(0x1B); Start-Sleep 1
+foreach ($y in 215, 243, 270) {
+  $before = Count 'sotaUI'; [Win]::Click(300, $y, $true); Write-Host "menu of a file: there $(Wait-New $before) ms after letting go"
+  Start-Sleep 1; if ($y -eq 215) { Picture '6-menu' }; [Win]::Press(0x1B); Start-Sleep 1
+}
 [Win]::Click(600, 520, $true); Start-Sleep 1; Picture '6-menu-folder'; [Win]::Press(0x26); [Win]::Press(0x1B); Start-Sleep 1
 [Win]::Click(80, 160, $true); Start-Sleep 1; Picture '6-menu-place'; [Win]::Press(0x1B); Start-Sleep 1
 # The files are Folder, Notes, Picture, Song, Video.
-[Win]::Press(0x23); Start-Sleep 2; [Win]::Press(0x20); Start-Sleep 4; Picture '7-video'; Start-Sleep 2; Picture '7-video-later'
-[Win]::Press(0x26); Start-Sleep 3; Picture '8-song'
+[Win]::Press(0x23); Start-Sleep 2; [Win]::Press(0x20); Start-Sleep 5; Picture '7-video'; Start-Sleep 8; Picture '7-video-later'
+[Win]::Press(0x26); Start-Sleep 5; Picture '8-song'
 [Win]::Press(0x26); Start-Sleep 2; Picture '8-picture'; [Win]::Press(0x26); Start-Sleep 2; Picture '8-text'
 [Win]::Press(0x20); Start-Sleep 1
 
@@ -156,10 +189,13 @@ foreach ($i in 1..3) {
 }
 
 # The menu on the desktop.
-$shell = New-Object -ComObject Shell.Application
-$shell.MinimizeAll(); Start-Sleep 2
-$before = Count 'sotaUI'; [Win]::Click(560, 420, $true); Write-Host "menu of the desktop: there after $(Wait-New $before) ms"
-Start-Sleep 1; [Win]::Press(0x28); [Win]::Press(0x27); Start-Sleep 1; Picture '12-desktop-menu'
+$shell.MinimizeAll(); Start-Sleep 2; Write-Host "windows left by 'show desktop' with sotaUI: $([Win]::Open())"
+[Win]::Minimize(); Start-Sleep 1
+foreach ($x in 420, 500, 560) {
+  $before = Count 'sotaUI'; [Win]::Click($x, 420, $true); Write-Host "menu of the desktop: there $(Wait-New $before) ms after letting go"
+  Start-Sleep 1; if ($x -ne 560) { [Win]::Press(0x1B); Start-Sleep 1 }
+}
+[Win]::Press(0x28); [Win]::Press(0x27); Start-Sleep 1; Picture '12-desktop-menu'
 [Win]::Press(0x1B); [Win]::Press(0x1B); Start-Sleep 1
 [Win]::Click(38, 40, $true); Start-Sleep 2; Picture '12-desktop-file'; [Win]::Press(0x1B); Start-Sleep 1
 $shell.UndoMinimizeAll(); Start-Sleep 2

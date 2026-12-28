@@ -1134,7 +1134,7 @@ impl Ui {
             WM_NOTICES => self.take_notices(),
             WM_THUMBS => self.take_thumbs(),
             WM_PREVIEW => self.take_preview(),
-            WM_MEDIA => self.media_news(m.w as u32),
+            WM_MEDIA => self.media_news(m.w as u32, m.l as u32),
             WM_IN_USE => {
                 while let Ok(now) = self.in_use_news.try_recv() {
                     self.in_use = now;
