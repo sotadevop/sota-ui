@@ -1,6 +1,7 @@
 //! Where everything in the file explorer's window is, and how it looks. The list of files itself
 //! is drawn by Windows.
 
+use super::details::Facts;
 use crate::paint::*;
 use sotaui_core::config::App;
 use sotaui_core::layout::Rect;
@@ -14,6 +15,8 @@ pub const SIDE: f32 = 212.0;
 pub const FOOT: f32 = 28.0;
 const WINDOW_BUTTON: f32 = 46.0;
 const SEARCH_WIDTH: f32 = 230.0;
+/// The pane with the details of the selected file.
+const PANE: f32 = 280.0;
 
 const MINIMIZE: &str = "M7 12h10";
 const MAXIMIZE: &str = "M7.5 7.5h9v9h-9z";
@@ -21,6 +24,8 @@ const RESTORE: &str = "M7 9.5h7.5V17H7zM9.5 9.5V7H17v7.5h-2.5";
 const NEW_FOLDER: &str = "M3 18V7a1 1 0 0 1 1-1h5l2 2.5h8a1 1 0 0 1 1 1V11M3 18a1 1 0 0 0 1 1h8M18 14v7M14.5 17.5h7";
 /// Buttons that cannot do anything right now.
 const OFF: Color = rgb(0xcdd5e3, 0.3);
+/// A window with a pane on the right.
+const DETAILS: &str = "M4 5h16v14H4zM14 5v14M16.5 9h1M16.5 12h1";
 const CHEVRON: &str = "M10 8l4 4l-4 4";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -32,6 +37,10 @@ pub enum Do {
     NewFolder,
     Edit(Edit),
     View,
+    /// Shows or hides the details.
+    Details,
+    /// The window with everything about the selected file.
+    Properties,
     /// Lets the user type a path.
     Address,
     Search,
@@ -83,7 +92,14 @@ pub enum Look {
     Tool(&'static str, bool),
     /// A button with a word next to its symbol.
     Worded(&'static str, &'static str, bool),
+    /// The same for something that is switched on or off.
+    Switch(&'static str, &'static str, bool),
     Line,
+    /// The picture of the selected file.
+    Picture,
+    Name(String),
+    Kind(String),
+    Fact(String, String),
     WindowButton(&'static str),
     Field,
     Crumb(String, bool),
@@ -123,6 +139,8 @@ pub struct Scene<'a> {
     pub folders: usize,
     /// The place that is open.
     pub open: Option<usize>,
+    /// The details, unless they are switched off.
+    pub details: Option<&'a Facts>,
     pub foot: &'a str,
     pub typing_address: bool,
     /// Whether to say what the search field is for.
@@ -133,8 +151,14 @@ const CRUMB_FONT: Font = font(14.0, 400, Align::Center);
 const ROW_FONT: Font = font(13.0, 400, Align::Left);
 
 /// The list of files.
-pub fn list(width: f32, height: f32) -> Rect {
-    Rect::new(SIDE, TITLE + TOOLS, width - SIDE - 8.0, height - TITLE - TOOLS - FOOT)
+pub fn list(width: f32, height: f32, details: bool) -> Rect {
+    let right = if details && has_room(width) { PANE } else { 8.0 };
+    Rect::new(SIDE, TITLE + TOOLS, width - SIDE - right, height - TITLE - TOOLS - FOOT)
+}
+
+/// In a narrow window the files need the space more than their details.
+fn has_room(width: f32) -> bool {
+    width >= SIDE + PANE + 380.0
 }
 
 pub fn address(width: f32) -> Rect {
@@ -201,7 +225,12 @@ pub fn arrange(s: &Scene, painter: &Painter) -> Vec<Part> {
         x += 40.0;
     }
     let w = worded("View");
-    add(row(s.width - 12.0 - w, w), Look::Worded(symbols::GRID, "View", true), Some(Do::View));
+    let view = row(s.width - 12.0 - w, w);
+    add(view, Look::Worded(symbols::GRID, "View", true), Some(Do::View));
+    if has_room(s.width) {
+        let w = worded("Details");
+        add(row(view.x - 8.0 - w, w), Look::Switch(DETAILS, "Details", s.details.is_some()), Some(Do::Details));
+    }
     if !s.typing_address {
         // The innermost folders matter most, so the outer ones are left out when it gets tight.
         let widths: Vec<f32> = s.crumbs.iter().map(|c| painter.text_width(c, CRUMB_FONT).min(180.0) + 18.0).collect();
@@ -239,6 +268,26 @@ pub fn arrange(s: &Scene, painter: &Painter) -> Vec<Part> {
         y += 36.0;
     }
     add(Rect::new(SIDE + 8.0, s.height - FOOT, 400.0, FOOT), Look::Foot(s.foot.into()), None);
+
+    if let Some(facts) = s.details.filter(|f| !f.path.is_empty() && has_room(s.width)) {
+        let (x, w) = (s.width - PANE + 20.0, PANE - 36.0);
+        let mut y = TITLE + TOOLS + 8.0;
+        let picture = (s.height * 0.26).clamp(90.0, 190.0);
+        add(Rect::new(x, y, w, picture), Look::Picture, None);
+        y += picture + 14.0;
+        add(Rect::new(x, y, w, 24.0), Look::Name(facts.name.clone()), None);
+        add(Rect::new(x, y + 24.0, w, 20.0), Look::Kind(facts.kind.clone()), None);
+        y += 58.0;
+        let button = Rect::new(x - 8.0, s.height - FOOT - 12.0, worded("Properties"), 32.0);
+        for (name, text) in &facts.list {
+            if y + 24.0 > button.y - 6.0 {
+                break;
+            }
+            add(Rect::new(x, y, w, 24.0), Look::Fact(name.clone(), text.clone()), None);
+            y += 26.0;
+        }
+        add(button, Look::Worded(symbols::INFO, "Properties", true), Some(Do::Properties));
+    }
     out
 }
 
@@ -246,10 +295,10 @@ pub fn paint(
     c: &Canvas,
     (width, height): (f32, f32),
     parts: &[Part],
-    over: Option<usize>,
-    front: bool,
+    (over, front): (Option<usize>, bool),
     back: u32,
     icon: &dyn Fn(&Canvas, &App, Rect),
+    picture: Option<&Picture>,
 ) {
     // A little lighter at the top. From the list downwards everything has the colour of the list,
     // so the window looks like one piece.
@@ -276,6 +325,31 @@ pub fn paint(
                 let color = if *on { TEXT } else { OFF };
                 c.symbol(symbol, Rect::new(r.x + 9.0, r.center_y() - 10.0, 20.0, 20.0), 24.0, color, 1.9);
                 c.text(text, Rect::new(r.x + 36.0, r.y, r.w - 38.0, r.h), ROW_FONT, color);
+            }
+            Look::Switch(symbol, text, on) => {
+                if *on || hot {
+                    c.fill(r, 9.0, white(if hot { 0.16 } else { 0.1 }));
+                }
+                c.symbol(
+                    symbol,
+                    Rect::new(r.x + 9.0, r.center_y() - 10.0, 20.0, 20.0),
+                    24.0,
+                    if *on { ACCENT } else { TEXT },
+                    1.9,
+                );
+                c.text(text, Rect::new(r.x + 36.0, r.y, r.w - 38.0, r.h), ROW_FONT, TEXT);
+            }
+            Look::Picture => {
+                if let Some(picture) = picture {
+                    c.picture_inside(picture, r, 8.0);
+                }
+            }
+            Look::Name(text) => c.text(text, r, font(16.0, 600, Align::Left), TEXT),
+            Look::Kind(text) => c.text(text, r, ROW_FONT, TEXT_SOFT),
+            Look::Fact(name, text) => {
+                let left = (r.w * 0.42).round();
+                c.text(name, Rect::new(r.x, r.y, left - 8.0, r.h), font(12.0, 400, Align::Left), TEXT_SOFT);
+                c.text(text, Rect::new(r.x + left, r.y, r.w - left, r.h), font(12.0, 400, Align::Left), TEXT);
             }
             Look::Line => c.fill(Rect::new(r.x, r.y + 6.0, r.w, r.h - 12.0), 0.0, white(0.14)),
             Look::WindowButton(symbol) => {

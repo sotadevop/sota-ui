@@ -8,6 +8,7 @@
 //! dragged, or a folder is loading. So nothing in here keeps a `RefCell` borrowed while it calls
 //! something that could do that.
 
+mod details;
 mod look;
 mod menu;
 mod tab;
@@ -17,9 +18,10 @@ use crate::paint::*;
 use crate::selection;
 use crate::shell_menu;
 use crate::win;
+use details::{Details, Facts};
 use look::{Able, Do, Edit, Part, Scene};
 use sotaui_core::address;
-use sotaui_core::config::App;
+use sotaui_core::config::{App, FilesConfig};
 use sotaui_core::layout::Rect;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -52,6 +54,7 @@ const RECYCLE_BIN: &str = "::{645FF040-5081-101B-9F08-00AA002F954E}";
 const WM_ICONS: u32 = WM_APP + 1;
 const WM_MOVED: u32 = WM_APP + 2;
 const WM_PREPARE: u32 = WM_APP + 3;
+const WM_DETAILS: u32 = WM_APP + 4;
 const TIMER_FOOT: usize = 1;
 const TIMER_RENAME: usize = 2;
 const TIMER_SELECT: usize = 3;
@@ -94,6 +97,12 @@ struct Files {
     /// A file to select once the list has it, and how often that was tried.
     select: RefCell<Option<(std::path::PathBuf, u32)>>,
     prepared: Cell<Option<menu::Prepared>>,
+    options: RefCell<FilesConfig>,
+    details: Details,
+    /// The file whose details were asked for last.
+    detailed: RefCell<String>,
+    facts: RefCell<Facts>,
+    picture: RefCell<Option<Picture>>,
 }
 
 thread_local!(static FILES: RefCell<Option<Rc<Files>>> = const { RefCell::new(None) });
@@ -209,8 +218,10 @@ type WNDPROC_ = unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT;
 impl Files {
     fn new(window: HWND) -> Result<Self> {
         let host = window.0 as isize;
-        let ready = move || unsafe {
-            let _ = PostMessageW(Some(HWND(host as _)), WM_ICONS, WPARAM(0), LPARAM(0));
+        let teller = |id: u32| {
+            move || unsafe {
+                let _ = PostMessageW(Some(HWND(host as _)), id, WPARAM(0), LPARAM(0));
+            }
         };
         unsafe {
             let edit = |visible: WINDOW_STYLE| {
@@ -247,10 +258,15 @@ impl Files {
                 field: CreateSolidBrush(FIELD_COLOR),
                 typing_address: Cell::new(false),
                 icons: Default::default(),
-                loader: Loader::new(ready),
+                loader: Loader::new(teller(WM_ICONS)),
                 new_folder: Default::default(),
                 select: Default::default(),
                 prepared: Default::default(),
+                options: RefCell::new(FilesConfig::load(&options_file())),
+                details: Details::new(teller(WM_DETAILS)),
+                detailed: Default::default(),
+                facts: Default::default(),
+                picture: Default::default(),
             })
         }
     }
@@ -428,6 +444,41 @@ impl Files {
             self.able.set(able);
             self.arrange();
         }
+        self.look_closer();
+    }
+
+    /// Asks for the details of the selected file, or of the open folder when nothing is selected.
+    fn look_closer(&self) {
+        if !self.options.borrow().details {
+            return;
+        }
+        let Some(tab) = self.tab() else { return };
+        let path = tab.view().and_then(|v| selection::in_view(&v)).unwrap_or_else(|| tab.path.borrow().clone());
+        if *self.detailed.borrow() != path {
+            self.detailed.replace(path.clone());
+            self.details.ask(&path, (250.0 * self.scale.get()) as i32);
+        }
+    }
+
+    fn take_details(&self) {
+        while let Ok((facts, picture)) = self.details.answers.try_recv() {
+            if facts.path == *self.detailed.borrow() {
+                self.picture.replace(picture.and_then(|p| self.painter.picture(&p)));
+                self.facts.replace(facts);
+            }
+        }
+        self.arrange();
+    }
+
+    fn switch_details(&self) {
+        {
+            let mut options = self.options.borrow_mut();
+            options.details = !options.details;
+            let _ = options.save(&options_file());
+        }
+        self.detailed.borrow_mut().clear();
+        self.resized();
+        self.look_closer();
     }
 
     /// What is possible with the selected files, and with this folder.
@@ -539,7 +590,7 @@ impl Files {
 
     fn list_place(&self) -> RECT {
         let (w, h) = self.size();
-        self.pixels(look::list(w, h))
+        self.pixels(look::list(w, h, self.options.borrow().details))
     }
 
     fn set_font(&self) {
@@ -601,6 +652,7 @@ impl Files {
             tab.as_ref().map(|t| t.crumbs.borrow().iter().map(|c| c.0.clone()).collect()).unwrap_or_default();
         let here = tabs.get(self.current.get()).map(|t| t.target.clone()).unwrap_or_default();
         let places = self.places.borrow();
+        let facts = self.facts.borrow();
         let parts = look::arrange(
             &Scene {
                 width,
@@ -617,6 +669,7 @@ impl Files {
                 open: places.iter().position(|p| p.target.eq_ignore_ascii_case(&here)),
                 places: &places,
                 folders: self.folders.get(),
+                details: self.options.borrow().details.then_some(&*facts),
                 foot: &self.foot.borrow(),
                 typing_address: self.typing_address.get(),
                 search_hint: self.search_hint.get(),
@@ -646,7 +699,9 @@ impl Files {
         if let Some(surface) = surface.as_ref() {
             let icon = |c: &Canvas, app: &App, r: Rect| self.paint_icon(c, app, r);
             let _ = self.painter.draw(surface, k, |c| {
-                look::paint(c, (w, h), &self.parts.borrow(), self.over.get(), self.front.get(), self.back.get(), &icon);
+                let picture = self.picture.borrow();
+                let (parts, back) = (self.parts.borrow(), self.back.get());
+                look::paint(c, (w, h), &parts, (self.over.get(), self.front.get()), back, &icon, picture.as_ref());
             });
             unsafe {
                 let _ = BitBlt(dc, 0, 0, pw, ph, Some(surface.dc()), 0, 0, SRCCOPY);
@@ -717,6 +772,7 @@ impl Files {
             Do::Forward => tab.travel(1),
             Do::Up => tab.up(),
             Do::Refresh => {
+                self.detailed.borrow_mut().clear();
                 self.load_places();
                 unsafe {
                     if let Some(view) = tab.view().and_then(|v| v.cast::<IShellView>().ok()) {
@@ -732,6 +788,8 @@ impl Files {
                     self.view_menu(&view);
                 }
             }
+            Do::Details => self.switch_details(),
+            Do::Properties => details::show_all(self.window, &self.facts.borrow().path.clone()),
             Do::Address => self.start_address(),
             Do::Search => self.start_search(),
             Do::Crumb(i) => {
@@ -970,6 +1028,7 @@ impl Files {
             }
             WM_NCRBUTTONUP if w.0 as u32 == HTCAPTION => self.window_menu(POINT { x, y }),
             WM_ICONS => self.take_icons(),
+            WM_DETAILS => self.take_details(),
             WM_PREPARE => self.prepare_menu(),
             WM_MOVED => {
                 self.moved();
@@ -1125,6 +1184,10 @@ fn parsing_name(item: &IShellItem) -> Option<String> {
 
 fn file_path(item: &IShellItem) -> Option<String> {
     unsafe { item.GetDisplayName(SIGDN_FILESYSPATH).ok().and_then(|t| win::take(t)) }
+}
+
+fn options_file() -> std::path::PathBuf {
+    win::data_folder().join("explorer.json")
 }
 
 /// The folders pinned under "Quick access" in Windows' own explorer.

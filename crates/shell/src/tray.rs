@@ -105,6 +105,15 @@ unsafe extern "system" fn procedure(hwnd: HWND, id: u32, w: WPARAM, l: LPARAM) -
             forget_closed();
             return LRESULT(0);
         }
+        // Such as "show the desktop" or "open Run". Nobody waits for an answer to these.
+        WM_COMMAND => {
+            if let Some(explorer) = explorer::taskbar() {
+                unsafe {
+                    let _ = PostMessageW(Some(explorer), id, w, l);
+                }
+            }
+            return LRESULT(0);
+        }
         // Everything else that apps ask a taskbar is for Explorer as well.
         id if id >= WM_USER => {}
         _ => return unsafe { DefWindowProcW(hwnd, id, w, l) },

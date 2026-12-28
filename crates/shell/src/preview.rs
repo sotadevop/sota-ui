@@ -104,6 +104,13 @@ impl Previews {
     }
 }
 
+/// Whether the content of a file is not on this computer.
+pub fn is_in_cloud(about: &fs::Metadata) -> bool {
+    const RECALL_ON_DATA_ACCESS: u32 = 0x0040_0000;
+    const OFFLINE: u32 = 0x1000;
+    about.file_attributes() & (RECALL_ON_DATA_ACCESS | OFFLINE) != 0
+}
+
 fn load(path: &str, size: u32, page: u32) -> Preview {
     let file = Path::new(path);
     let name = file.file_name().map_or_else(|| path.to_string(), |n| n.to_string_lossy().into_owned());
@@ -131,9 +138,7 @@ fn load(path: &str, size: u32, page: u32) -> Preview {
     out.details = format!("{}   {}   {changed}", apps::file_type(path), preview::size(about.len()));
     out.opens_with = apps::opens_with(path);
     // Reading a file that is only in the cloud would download it.
-    const RECALL_ON_DATA_ACCESS: u32 = 0x0040_0000;
-    const OFFLINE: u32 = 0x1000;
-    if about.file_attributes() & (RECALL_ON_DATA_ACCESS | OFFLINE) != 0 {
+    if is_in_cloud(&about) {
         out.body = Body::Icon("Only in the cloud. Open it to download it.");
         return out;
     }

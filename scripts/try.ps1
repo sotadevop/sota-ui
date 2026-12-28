@@ -163,6 +163,7 @@ Start-Sleep 2; Picture '4-explorer'
 foreach ($y in 215, 243, 270) {
   $before = Count 'sotaUI'; [Win]::Click(300, $y, $true); Write-Host "menu of a file: there $(Wait-New $before) ms after letting go"
   Start-Sleep 1; if ($y -eq 215) { Picture '6-menu' }; [Win]::Press(0x1B); Start-Sleep 1
+  if ($y -ne 215) { Picture "5-details-$y" }
 }
 [Win]::Click(600, 520, $true); Start-Sleep 1; Picture '6-menu-folder'; [Win]::Press(0x26); [Win]::Press(0x1B); Start-Sleep 1
 [Win]::Click(80, 160, $true); Start-Sleep 1; Picture '6-menu-place'; [Win]::Press(0x1B); Start-Sleep 1

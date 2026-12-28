@@ -1,5 +1,6 @@
 //! The settings file. It is written by the app, but stays readable for people.
 
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::{fs, io, path::Path};
 
@@ -219,30 +220,63 @@ impl Default for Config {
     }
 }
 
-impl Config {
-    /// Reads the settings. A missing file gives the defaults. A damaged file is kept as
-    /// `<name>.broken`, so nobody loses their groups to a typo, and the defaults are used.
-    pub fn load(path: &Path) -> Self {
-        let Ok(text) = fs::read_to_string(path) else { return Self::default() };
-        match serde_json::from_str(&text) {
-            Ok(config) => config,
-            Err(_) => {
-                let _ = fs::rename(path, path.with_extension("broken"));
-                Self::default()
-            }
+/// Reads settings. A missing file gives the defaults. A damaged file is kept as `<name>.broken`, so
+/// nobody loses their groups to a typo, and the defaults are used.
+fn load<T: DeserializeOwned + Default>(path: &Path) -> T {
+    let Ok(text) = fs::read_to_string(path) else { return T::default() };
+    match serde_json::from_str(&text) {
+        Ok(config) => config,
+        Err(_) => {
+            let _ = fs::rename(path, path.with_extension("broken"));
+            T::default()
         }
     }
+}
 
-    /// Writes to a second file first and then swaps it in, so a crash or power cut in the middle
-    /// never leaves half a settings file behind.
+/// Writes to a second file first and then swaps it in, so a crash or power cut in the middle never
+/// leaves half a settings file behind.
+fn save<T: Serialize>(config: &T, path: &Path) -> io::Result<()> {
+    if let Some(folder) = path.parent() {
+        fs::create_dir_all(folder)?;
+    }
+    let text = serde_json::to_string_pretty(config).map_err(io::Error::other)?;
+    let new = path.with_extension("new");
+    fs::write(&new, text)?;
+    fs::rename(&new, path)
+}
+
+/// The settings of the file explorer. They have a file of their own, because it is a program of its
+/// own: two programs writing the same file would undo each other's changes.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FilesConfig {
+    /// The pane on the right with a picture and facts about the selected file.
+    pub details: bool,
+}
+
+impl Default for FilesConfig {
+    fn default() -> Self {
+        Self { details: true }
+    }
+}
+
+impl FilesConfig {
+    pub fn load(path: &Path) -> Self {
+        load(path)
+    }
+
     pub fn save(&self, path: &Path) -> io::Result<()> {
-        if let Some(folder) = path.parent() {
-            fs::create_dir_all(folder)?;
-        }
-        let text = serde_json::to_string_pretty(self).map_err(io::Error::other)?;
-        let new = path.with_extension("new");
-        fs::write(&new, text)?;
-        fs::rename(&new, path)
+        save(self, path)
+    }
+}
+
+impl Config {
+    pub fn load(path: &Path) -> Self {
+        load(path)
+    }
+
+    pub fn save(&self, path: &Path) -> io::Result<()> {
+        save(self, path)
     }
 
     /// Puts an app on the bar, unless it has a place there already.
