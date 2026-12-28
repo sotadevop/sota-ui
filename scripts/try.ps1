@@ -151,10 +151,11 @@ Copy-Item (Join-Path (Split-Path $Exe) '*.mp?') $demo
 Copy-Item (Join-Path $Out '1-before.png') "$demo\Picture.png" -ErrorAction SilentlyContinue
 function Count($kind) { [Win]::Windows($kind).Count }
 function Front($kind) { $w = [Win]::Windows($kind) | Select-Object -First 1; if ($w) { [Win]::SetForegroundWindow($w) | Out-Null }; $w }
-# How long after a key press a new window of sotaUI is there.
+# How long after a key press a new window of sotaUI is there. Others may close meanwhile, so
+# counting them is not enough.
 function Wait-New($before) {
   $watch = [Diagnostics.Stopwatch]::StartNew()
-  while ((Count 'sotaUI') -le $before -and $watch.ElapsedMilliseconds -lt 2000) { }
+  do { $new = @([Win]::Windows('sotaUI') | Where-Object { $_ -notin $before }) } while (-not $new -and $watch.ElapsedMilliseconds -lt 2000)
   $watch.ElapsedMilliseconds
 }
 
@@ -169,7 +170,7 @@ if ($files) { [Win]::MoveWindow($files, 10, 10, 960, 620, $true) | Out-Null }
 Start-Sleep 2; Picture '4-explorer'
 [Win]::Press(0x24); Start-Sleep 1; [Win]::Press(0x28); Start-Sleep 1; Picture '5-selected'
 foreach ($y in 215, 243, 270) {
-  $before = Count 'sotaUI'; [Win]::Click(300, $y, $true); Write-Host "menu of a file: there $(Wait-New $before) ms after letting go"
+  $before = [Win]::Windows('sotaUI'); [Win]::Click(300, $y, $true); Write-Host "menu of a file: there $(Wait-New $before) ms after letting go"
   Start-Sleep 1; if ($y -eq 215) { Picture '6-menu' }; [Win]::Press(0x1B); Start-Sleep 1
   if ($y -ne 215) { Picture "5-details-$y" }
 }
@@ -194,7 +195,7 @@ Start-Process $Exe '--files'; Start-Sleep 5; Picture '11-home'
 
 # The window switcher.
 foreach ($i in 1..3) {
-  $before = Count 'sotaUI'; [Win]::Down(0x12); [Win]::Press(9)
+  $before = [Win]::Windows('sotaUI'); [Win]::Down(0x12); [Win]::Press(9)
   Write-Host "Alt+Tab: there after $(Wait-New $before) ms"
   Start-Sleep -Milliseconds 500; if ($i -eq 3) { Picture '12-switcher' }
   [Win]::Up(0x12); Start-Sleep 1; Write-Host "in front now: $([Win]::Title([Win]::GetForegroundWindow()))"
@@ -204,8 +205,9 @@ foreach ($i in 1..3) {
 $shell.MinimizeAll(); Start-Sleep 2; Write-Host "windows left by 'show desktop' with sotaUI: $([Win]::Open())"
 [Win]::Minimize(); Start-Sleep 1
 foreach ($x in 620, 640, 660, 680, 740) {
-  $before = Count 'sotaUI'; [Win]::Click($x, 420, $true); Write-Host "menu of the desktop: there $(Wait-New $before) ms after letting go"
-  Start-Sleep 1; if ($x -ne 740) { [Win]::Press(0x1B); Start-Sleep 1 }
+  $before = [Win]::Windows('sotaUI'); [Win]::Click($x, 420, $true); Write-Host "menu of the desktop: there $(Wait-New $before) ms after letting go, $(@($before).Count) windows before"
+  Start-Sleep 1; Write-Host "  a second later: $(Count 'sotaUI') windows, in front: '$([Win]::Title([Win]::GetForegroundWindow()))'"
+  if ($x -ne 740) { [Win]::Press(0x1B); Start-Sleep 1; Write-Host "  after Escape: $(Count 'sotaUI')" }
 }
 [Win]::Press(0x28); [Win]::Press(0x27); Start-Sleep 1; Picture '12-desktop-menu'
 [Win]::Press(0x1B); [Win]::Press(0x1B); Start-Sleep 1
@@ -234,7 +236,7 @@ Write-Host "sotaUI with normal rights: $(@(Get-Process sotaui -ErrorAction Silen
 Start-Process mmc.exe eventvwr.msc; Start-Sleep 8
 $mmc = Front 'MMCMainFrame'; Start-Sleep 1
 Write-Host "in front: $([Win]::Title([Win]::GetForegroundWindow()))"
-$before = Count 'sotaUI'; [Win]::Down(0x12); [Win]::Press(9)
+$before = [Win]::Windows('sotaUI'); [Win]::Down(0x12); [Win]::Press(9)
 Write-Host "Alt+Tab over an administrator's program: there after $(Wait-New $before) ms (2000 means never)"
 Start-Sleep -Milliseconds 400; Picture '16-over-admin'
 [Win]::Press(9); Start-Sleep -Milliseconds 300; [Win]::Up(0x12); Start-Sleep 1
