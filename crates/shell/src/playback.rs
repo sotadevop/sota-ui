@@ -25,7 +25,9 @@ pub struct Playback {
 /// What an error of the player means, in words for people.
 pub fn problem(code: HRESULT) -> &'static str {
     // Windows plays a video without speakers, but not a song.
-    if code == MF_E_NO_AUDIO_PLAYBACK_DEVICE { "No speakers or headphones found" } else { "Windows cannot play this file" }
+    // It names either error for that.
+    let silent = code == MF_E_NO_AUDIO_PLAYBACK_DEVICE || code == MF_E_CANNOT_CREATE_SINK;
+    if silent { "No speakers or headphones found" } else { "Windows cannot play this file" }
 }
 
 /// The player calls this on threads of its own, so it only passes a message on.

@@ -12,8 +12,10 @@ use crate::win;
 use std::fs;
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicIsize, Ordering};
 use windows::Win32::Foundation::*;
 use windows::Win32::System::Threading::*;
+use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::*;
@@ -65,11 +67,43 @@ pub fn hide() {
             return;
         }
     }
+    watch();
     message(ABM_SETSTATE, ABS_AUTOHIDE as isize);
     hide_windows();
 }
 
+/// Windows' name for the running watch, 0 when there is none.
+static WATCH: AtomicIsize = AtomicIsize::new(0);
+
+/// Asks Windows to report when Explorer shows its taskbar, so it can go away again at once.
+fn watch() {
+    unwatch();
+    let Some(bar) = taskbar() else { return };
+    let mut process = 0;
+    unsafe {
+        let thread = GetWindowThreadProcessId(bar, Some(&mut process));
+        let hook =
+            SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, None, Some(shown), process, thread, WINEVENT_OUTOFCONTEXT);
+        WATCH.store(hook.0 as isize, Ordering::Relaxed);
+    }
+}
+
+fn unwatch() {
+    let hook = WATCH.swap(0, Ordering::Relaxed);
+    if hook != 0 {
+        let _ = unsafe { UnhookWinEvent(HWINEVENTHOOK(hook as _)) };
+    }
+}
+
+extern "system" fn shown(_: HWINEVENTHOOK, _: u32, hwnd: HWND, object: i32, _: i32, _: u32, _: u32) {
+    // A report may still be on its way after the watch has ended.
+    if object == OBJID_WINDOW.0 && WATCH.load(Ordering::Relaxed) != 0 && taskbars().contains(&hwnd) {
+        let _ = unsafe { ShowWindowAsync(hwnd, SW_HIDE) };
+    }
+}
+
 /// Explorer shows its taskbar again now and then, for example when an app asks for attention.
+/// The watch normally catches that; this is the second look.
 pub fn hide_if_shown() {
     if taskbars().iter().any(|t| unsafe { IsWindowVisible(*t) }.as_bool()) {
         hide_windows();
@@ -86,6 +120,7 @@ fn hide_windows() {
 
 /// Brings the Windows taskbar back exactly as it was. Safe to call at any time.
 pub fn restore() {
+    unwatch();
     let Ok(state) = fs::read_to_string(note()) else { return };
     for hwnd in taskbars() {
         unsafe {

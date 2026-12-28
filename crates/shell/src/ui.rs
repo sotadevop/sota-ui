@@ -1151,6 +1151,9 @@ impl Ui {
             WM_TIMER => match m.w {
                 TIMER_CLOCK => {
                     self.refresh_status();
+                    if !self.windows_taskbar {
+                        explorer::hide_if_shown();
+                    }
                     // With seconds on the clock, this runs far more often than there is news.
                     if !self.config.shown.seconds || Instant::now() >= self.next_news {
                         self.next_news = Instant::now() + Duration::from_secs(30);

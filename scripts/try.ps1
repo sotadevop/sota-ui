@@ -34,7 +34,7 @@ public static class Win {
     return all.ToArray();
   }
   [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
-  [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int n);
+  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int n);
   [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h, int n);
   // Normal windows with a title bar that are not minimized.
   static System.Collections.Generic.List<IntPtr> Normal() {
@@ -65,7 +65,8 @@ function Picture($name) {
     $i.Save((Join-Path $Out "$name.png"))
   } catch { Write-Host "no picture: $_" }
 }
-function Taskbar { [Win]::IsWindowVisible([Win]::FindWindow('Shell_TrayWnd', $null)) }
+# sotaUI has a hidden window of the same name, so every one of them counts.
+function Taskbar { [Win]::Windows('Shell_TrayWnd').Count -gt 0 }
 function Expect($what, $is, $want) {
   if ($is -ne $want) { Picture 'failed'; throw "$what is '$is' but should be '$want'" }
   Write-Host "ok: $what is $is"
@@ -98,6 +99,7 @@ $state = [Win]::State()
 Write-Host "Windows taskbar visible: $(Taskbar), state $state"
 Write-Host "sound devices: $(@(Get-CimInstance Win32_SoundDevice).Count) (without one, songs cannot play)"
 Expect 'taskbar at the start' (Taskbar) $true
+$bar = [Win]::Windows('Shell_TrayWnd')[0]
 Start-Process notepad; Start-Sleep 3
 Picture '1-before'
 Consoles
@@ -108,6 +110,9 @@ $shell.UndoMinimizeAll(); Start-Sleep 1
 $p = Start-Ui
 Picture '2-running'
 Expect 'taskbar while sotaUI runs' (Taskbar) $false
+# Explorer shows it again now and then.
+1..3 | ForEach-Object { [Win]::ShowWindow($bar, 8) | Out-Null; Start-Sleep -Milliseconds 300 }
+Expect 'taskbar after Explorer showed it again' (Taskbar) $false
 $p.Refresh()
 Consoles
 $cpu = $p.TotalProcessorTime.TotalMilliseconds; $threads = Threads $p; Start-Sleep 10; $p.Refresh()
