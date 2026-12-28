@@ -33,7 +33,8 @@ pub fn problem(code: HRESULT) -> &'static str {
 struct Listener(isize);
 
 impl IMFMediaEngineNotify_Impl for Listener_Impl {
-    fn EventNotify(&self, event: u32, _: usize, code: u32) -> Result<()> {
+    fn EventNotify(&self, event: u32, a: usize, code: u32) -> Result<()> {
+        note(&format!("event {event} {a} {code:#x}"));
         // Leaves out the time, which is asked for regularly anyway.
         const NEWS: [MF_MEDIA_ENGINE_EVENT; 7] = [
             MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA,
@@ -81,11 +82,23 @@ fn address(path: &str) -> Result<BSTR> {
     Ok(BSTR::from_wide(&out[..length as usize]))
 }
 
+pub fn note(text: &str) {
+    use std::io::Write;
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    let at = START.get_or_init(std::time::Instant::now).elapsed().as_millis();
+    if let Ok(path) = std::env::var("SOTAUI_NOTES")
+        && let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path)
+    {
+        let _ = writeln!(file, "{at} ms {text}");
+    }
+}
+
 impl Playback {
     /// Starts to play. `host` gets a `WM_MEDIA` message when something happens, and `owner` is the
     /// window the video lies on.
     pub fn new(path: &str, video: bool, quiet: bool, host: HWND, owner: HWND) -> Result<Self> {
         unsafe {
+            note(&format!("== new {path} video {video}"));
             let how = attributes()?;
             let listener: IMFMediaEngineNotify = Listener(host.0 as isize).into();
             how.SetUnknown(&MF_MEDIA_ENGINE_CALLBACK, &listener)?;
@@ -128,7 +141,8 @@ impl Playback {
             out.engine.SetMuted(quiet)?;
             out.engine.SetAutoPlay(true)?;
             out.engine.SetSource(&address(path)?)?;
-            out.engine.Play()?;
+            note(&format!("source set, address {:?}", address(path)?));
+            note(&format!("play: {:?}", out.engine.Play()));
             Ok(out)
         }
     }
@@ -216,6 +230,12 @@ impl Playback {
 impl Drop for Playback {
     fn drop(&mut self) {
         unsafe {
+            note(&format!(
+                "shutdown at {} ready {} network {}",
+                self.at(),
+                self.engine.GetReadyState(),
+                self.engine.GetNetworkState()
+            ));
             let _ = self.engine.Shutdown();
             if !self.window.is_invalid() {
                 let _ = DestroyWindow(self.window);

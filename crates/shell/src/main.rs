@@ -107,6 +107,27 @@ mod app {
                 }
                 return result;
             }
+            Some("--play") => {
+                unsafe {
+                    CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE).ok()?;
+                }
+                layer::register()?;
+                let host = layer::host()?;
+                let video = options[1].ends_with("4");
+                crate::playback::note(&format!("in a program of its own: {}", options[1]));
+                let made = crate::playback::Playback::new(&options[1], video, false, host, host);
+                crate::playback::note(&format!("made: {:?}", made.as_ref().map(|_| ()).map_err(|e| e.clone())));
+                let start = Instant::now();
+                while start.elapsed() < Duration::from_secs(8) {
+                    let mut message = MSG::default();
+                    while unsafe { PeekMessageW(&mut message, None, 0, 0, PM_REMOVE) }.as_bool() {
+                        unsafe { DispatchMessageW(&message) };
+                    }
+                    while layer::next().is_some() {}
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                return Ok(());
+            }
             Some("--desktop-menu") => return crate::desktop::run(&options[1..]),
             Some("--quit") => {
                 quit_running();

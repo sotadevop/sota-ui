@@ -192,6 +192,7 @@ impl Ui {
                 }
             }
             Err(e) => {
+                playback::note(&format!("could not start: {e:?}"));
                 if let Some((_, inside)) = &mut self.peek.file {
                     *inside = Inside::Icon(playback::problem(e.code()));
                 }
