@@ -53,7 +53,8 @@ const CLASS: PCWSTR = w!("sotaUI files");
 const FRAME: PCWSTR = w!("sotaUI tab");
 const THIS_PC: &str = "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}";
 /// The folders and files that were used lately. Windows calls it "Quick access".
-const START: &str = "::{679F85CB-0220-4080-B29B-5540CC05AAB6}";
+/// It is not a part of the desktop, so its address needs the word in front.
+const START: &str = "shell:::{679F85CB-0220-4080-B29B-5540CC05AAB6}";
 const RECYCLE_BIN: &str = "::{645FF040-5081-101B-9F08-00AA002F954E}";
 
 const WM_ICONS: u32 = WM_APP + 1;
@@ -704,7 +705,7 @@ impl Files {
                 up: tab.as_ref().is_some_and(|t| t.has_parent()),
                 can_add: tab.as_ref().is_some_and(|t| !t.path.borrow().is_empty()),
                 able: self.able.get(),
-                open: rows.iter().position(|r| r.app.target.eq_ignore_ascii_case(&here)),
+                open: rows.iter().position(|r| r.app.target.trim_start_matches("shell:").eq_ignore_ascii_case(&here)),
                 rows: &rows,
                 first_row: self.first_row.get(),
                 details: self.options.borrow().details.then_some(&*facts),

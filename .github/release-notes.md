@@ -1,5 +1,6 @@
 New in this version:
 
+- **File preview:** videos play. Before, they could stand still at the first picture.
 - **File explorer:** a details pane shows a picture and facts about the selected file, such as the size of a photo. The **Details** button hides it.
 - **File explorer:** the folders on the left can be opened in place with the small arrows.
 - **File explorer:** new windows start with the folders and files you used lately.

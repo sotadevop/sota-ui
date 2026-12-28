@@ -154,6 +154,9 @@ function Wait-New($before) {
 }
 
 Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process -Force
+# GitHub's machine shows a question of the Linux subsystem that takes the keys and, when it is
+# answered, keeps the machine busy. It goes away by itself after a minute.
+Wait-Process -Name wsl -Timeout 75 -ErrorAction SilentlyContinue; Consoles
 $p = Start-Ui
 Start-Process $Exe "--files $demo"; Start-Sleep 5
 $files = Front 'sotaUI files'
@@ -195,7 +198,7 @@ foreach ($i in 1..3) {
 # The menu on the desktop.
 $shell.MinimizeAll(); Start-Sleep 2; Write-Host "windows left by 'show desktop' with sotaUI: $([Win]::Open())"
 [Win]::Minimize(); Start-Sleep 1
-foreach ($x in 620, 680, 740) {
+foreach ($x in 620, 640, 660, 680, 740) {
   $before = Count 'sotaUI'; [Win]::Click($x, 420, $true); Write-Host "menu of the desktop: there $(Wait-New $before) ms after letting go"
   Start-Sleep 1; if ($x -ne 740) { [Win]::Press(0x1B); Start-Sleep 1 }
 }

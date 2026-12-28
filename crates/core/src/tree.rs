@@ -56,7 +56,7 @@ impl Tree {
     fn add(&self, out: &mut Vec<Row>, app: &App, depth: usize) {
         let inside = self.open.get(&app.target.to_lowercase());
         // Places like the recycle bin have no path, and nothing to open here.
-        let is_folder = !app.target.starts_with("::");
+        let is_folder = !app.target.starts_with("::") && !app.target.starts_with("shell:");
         let empty = matches!(inside, Some(Some(folders)) if folders.is_empty());
         let opened = (is_folder && !empty).then_some(inside.is_some());
         out.push(Row { app: app.clone(), depth, opened, first_drive: false });
