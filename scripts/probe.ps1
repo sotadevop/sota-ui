@@ -48,22 +48,33 @@ public static class Win {
 }
 '@
 
+$ErrorActionPreference = 'Continue'
 $files = (Resolve-Path files).Path
 $env:SOTAUI_NOTES = "$files\notes.txt"
-./files/play.exe $files
-foreach ($n in 'Video.mp4', 'Song.mp3') { Start-Process ./files/sotaui.exe "--play $files\$n" -Wait }
+foreach ($n in 'Video.mp4', 'Song.mp3') { foreach ($how in 'sleeps', 'answers') { Start-Process ./files/sotaui.exe "--play $files\$n $how" -Wait } }
 Get-Content $env:SOTAUI_NOTES; Remove-Item $env:SOTAUI_NOTES
 Write-Host '#### in the app'
-[Win]::Press(0x1B)
+# A new Windows asks about privacy settings over the whole screen, which hides everything else.
+$oobe = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\OOBE'
+New-Item -Force $oobe | Out-Null
+Set-ItemProperty $oobe DisablePrivacyExperience 1 -Type DWord
+Get-Process WWAHost, CloudExperienceHost* -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "closed: $($_.Name)"; $_ | Stop-Process -Force -ErrorAction SilentlyContinue }
+Start-Sleep 2
+# If it is still there, its button has to be pressed twice. Otherwise only Start may be open.
+if (Get-Process WWAHost, CloudExperienceHost* -ErrorAction SilentlyContinue) {
+  [Win]::Press(0x23); [Win]::Press(0x20); Start-Sleep 3; [Win]::Press(0x20); Start-Sleep 2
+}
+if ([Win]::Title([Win]::GetForegroundWindow()) -in 'Start', 'Search') { [Win]::Press(0x1B); Start-Sleep 1 }
+
 New-Item -ItemType Directory demo | Out-Null; Copy-Item files/Song.mp3, files/Video.mp4 demo
 $demo = (Resolve-Path demo).Path
 Start-Process ./files/sotaui.exe; Start-Sleep 6
 Start-Process ./files/sotaui.exe "--files $demo"; Start-Sleep 7
 $w = [Win]::Windows('sotaUI files') | Select-Object -First 1
 [Win]::SetForegroundWindow($w) | Out-Null; [Win]::MoveWindow($w, 10, 10, 960, 620, $true) | Out-Null; Start-Sleep 1
-[Win]::Click(300, 215, $false); Start-Sleep 1; [Win]::Press(0x20); Start-Sleep 12
+[Win]::Click(300, 215, $false); Start-Sleep 1; Write-Host "in front: $([Win]::Title([Win]::GetForegroundWindow()))"; [Win]::Press(0x20); Start-Sleep 12
 [Win]::Press(0x26); Start-Sleep 7
-Get-Content $env:SOTAUI_NOTES
+Get-Content $env:SOTAUI_NOTES -ErrorAction Continue
 Write-Host "in front: $([Win]::Title([Win]::GetForegroundWindow()))"
 Get-Process sotaui -ErrorAction SilentlyContinue | Stop-Process -Force
 exit 0

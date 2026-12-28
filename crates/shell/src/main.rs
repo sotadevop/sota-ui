@@ -116,6 +116,22 @@ mod app {
                 layer::register()?;
                 let host = layer::host()?;
                 let video = options[1].ends_with("4");
+                let how = options.get(2).cloned().unwrap_or_default();
+                let path = options[1].clone();
+                if !how.is_empty() {
+                    let (done, wait) = std::sync::mpsc::channel();
+                    std::thread::spawn(move || {
+                        let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+                        let picture = crate::apps::thumbnail(&path, 700).is_some();
+                        let _ = done.send(picture);
+                        let mut message = MSG::default();
+                        while how == "answers" && unsafe { GetMessageW(&mut message, None, 0, 0) }.0 > 0 {
+                            unsafe { DispatchMessageW(&message) };
+                        }
+                        std::thread::sleep(Duration::from_secs(60));
+                    });
+                    crate::playback::note(&format!("picture first, {}: {:?}", options[2], wait.recv()));
+                }
                 crate::playback::note(&format!("in a program of its own: {}", options[1]));
                 let made = crate::playback::Playback::new(&options[1], video, false, host, host);
                 crate::playback::note(&format!("made: {:?}", made.as_ref().map(|_| ()).map_err(|e| e.clone())));
