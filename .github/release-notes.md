@@ -5,6 +5,7 @@ New in this version:
 - **File explorer:** the folders on the left can be opened in place with the small arrows.
 - **File explorer:** new windows start with the folders and files you used lately.
 - "Show the desktop" works again when another program asks for it.
+- The normal Windows taskbar can no longer come back by itself while sotaUI runs.
 - The preview says so when a song cannot play because there are no speakers or headphones.
 
 New in 0.2.0-beta.2:

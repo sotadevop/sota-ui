@@ -45,6 +45,12 @@ public static class Win {
   public static string Open() { var t = new System.Collections.Generic.List<string>(); foreach (var h in Normal()) t.Add(Title(h)); return t.Count + " " + string.Join(", ", t); }
   public static void Minimize() { foreach (var h in Normal()) ShowWindow(h, 6); }
   public static string Title(IntPtr h) { var s = new System.Text.StringBuilder(200); GetWindowText(h, s, 200); return s.ToString(); }
+  public struct Spot { public int x, y; }
+  [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Spot p);
+  [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h, uint n);
+  // The window at this place of the screen.
+  public static string Under(int x, int y) { var h = GetAncestor(WindowFromPoint(new Spot { x = x, y = y }), 2);
+    var s = new System.Text.StringBuilder(200); GetClassName(h, s, 200); return s + " '" + Title(h) + "'"; }
   public static void Click(int x, int y, bool right) {
     SetCursorPos(x, y); System.Threading.Thread.Sleep(150); mouse_event(right ? 8u : 2u, 0, 0, 0, IntPtr.Zero);
     System.Threading.Thread.Sleep(40); mouse_event(right ? 16u : 4u, 0, 0, 0, IntPtr.Zero); }
@@ -205,6 +211,7 @@ foreach ($i in 1..3) {
 $shell.MinimizeAll(); Start-Sleep 2; Write-Host "windows left by 'show desktop' with sotaUI: $([Win]::Open())"
 [Win]::Minimize(); Start-Sleep 1
 foreach ($x in 620, 640, 660, 680, 740) {
+  Write-Host "under the mouse: $([Win]::Under($x, 420))"
   $before = [Win]::Windows('sotaUI'); [Win]::Click($x, 420, $true); Write-Host "menu of the desktop: there $(Wait-New $before) ms after letting go, $(@($before).Count) windows before"
   Start-Sleep 1; Write-Host "  a second later: $(Count 'sotaUI') windows, in front: '$([Win]::Title([Win]::GetForegroundWindow()))'"
   if ($x -ne 740) { [Win]::Press(0x1B); Start-Sleep 1; Write-Host "  after Escape: $(Count 'sotaUI')" }
