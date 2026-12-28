@@ -52,6 +52,8 @@ use windows::core::*;
 const CLASS: PCWSTR = w!("sotaUI files");
 const FRAME: PCWSTR = w!("sotaUI tab");
 const THIS_PC: &str = "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}";
+/// The folders and files that were used lately. Windows calls it "Quick access".
+const START: &str = "::{679F85CB-0220-4080-B29B-5540CC05AAB6}";
 const RECYCLE_BIN: &str = "::{645FF040-5081-101B-9F08-00AA002F954E}";
 
 const WM_ICONS: u32 = WM_APP + 1;
@@ -315,7 +317,7 @@ impl Files {
             [folder, ..] => item(folder),
             [] => None,
         };
-        self.open_tab(start.or_else(|| item(THIS_PC)));
+        self.open_tab(start.or_else(start_page));
         unsafe {
             let _ = ShowWindow(self.window, SW_SHOWNORMAL);
             let _ = SetForegroundWindow(self.window);
@@ -356,8 +358,11 @@ impl Files {
         self.tabs.borrow_mut().push(tab.clone());
         let last = self.tabs.borrow().len() - 1;
         self.show_tab(last);
-        if let Some(item) = item {
-            tab.go(&item);
+        if let Some(target) = item
+            && !tab.go(&target)
+            && let Some(this_pc) = self::item(THIS_PC)
+        {
+            tab.go(&this_pc);
         }
     }
 
@@ -415,6 +420,9 @@ impl Files {
             places.push(apps::from_path(&cloud));
         }
         places.push(apps::from_path(RECYCLE_BIN));
+        if item(START).is_some() {
+            places.insert(0, App { name: "Home".into(), target: START.into() });
+        }
         // Some places have no name of their own here, only a number. The folder has one.
         places.retain_mut(|p| {
             if p.name.starts_with("::") || p.name.trim().is_empty() {
@@ -842,7 +850,8 @@ impl Files {
             Do::Tab(i) if new_tab => self.close_tab(i),
             Do::Tab(i) => self.show_tab(i),
             Do::CloseTab(i) => self.close_tab(i),
-            Do::NewTab => self.open_tab(item(THIS_PC)),
+            Do::ThisPc => self.go(&tab, item(THIS_PC), new_tab),
+            Do::NewTab => self.open_tab(start_page()),
             Do::Minimize => unsafe {
                 let _ = ShowWindow(self.window, SW_MINIMIZE);
             },
@@ -1235,6 +1244,11 @@ fn item(address: &str) -> Option<IShellItem> {
     unsafe { SHCreateItemFromParsingName(PCWSTR(address.as_ptr()), None).ok() }
 }
 
+/// What a new window or tab shows.
+fn start_page() -> Option<IShellItem> {
+    item(START).or_else(|| item(THIS_PC))
+}
+
 fn parsing_name(item: &IShellItem) -> Option<String> {
     unsafe { item.GetDisplayName(SIGDN_DESKTOPABSOLUTEPARSING).ok().and_then(|t| win::take(t)) }
 }
@@ -1278,11 +1292,10 @@ fn options_file() -> std::path::PathBuf {
 
 /// The folders pinned under "Quick access" in Windows' own explorer.
 fn pinned() -> Vec<App> {
-    const QUICK_ACCESS: &str = "shell:::{679f85cb-0220-4080-b29b-5540cc05aab6}";
     let mut out = Vec::new();
     unsafe {
         let mut is_pinned = PROPERTYKEY::default();
-        let Some(folder) = item(QUICK_ACCESS) else { return out };
+        let Some(folder) = item(START) else { return out };
         if PSGetPropertyKeyFromName(w!("System.Home.IsPinned"), &mut is_pinned).is_err() {
             return out;
         }

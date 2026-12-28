@@ -181,6 +181,9 @@ Write-Host "Windows' explorer windows: $(Count 'CabinetWClass') (0 is right), ou
 Start-Process control.exe; Start-Sleep 6; Picture '11-control-panel'
 Write-Host "Windows' explorer windows: $(Count 'CabinetWClass') (1 is right)"
 
+# The page a new window starts with.
+Start-Process $Exe '--files'; Start-Sleep 5; Picture '11-home'
+
 # The window switcher.
 foreach ($i in 1..3) {
   $before = Count 'sotaUI'; [Win]::Down(0x12); [Win]::Press(9)

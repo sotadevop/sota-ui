@@ -48,6 +48,7 @@ pub enum Do {
     Search,
     Crumb(usize),
     Place(usize),
+    ThisPc,
     /// Opens or closes a folder on the left.
     Unfold(usize),
     Tab(usize),
@@ -280,7 +281,7 @@ pub fn arrange(s: &Scene, painter: &Painter) -> Vec<Part> {
     let top = y;
     for (i, row) in s.rows.iter().enumerate().skip(s.first_row) {
         if row.first_drive {
-            add(Rect::new(20.0, y + 8.0, SIDE - 32.0, 26.0), Look::Section("This PC"), None);
+            add(Rect::new(20.0, y + 8.0, SIDE - 32.0, 26.0), Look::Section("This PC"), Some(Do::ThisPc));
             y += 36.0;
         }
         if y + 34.0 > s.height - 8.0 {
@@ -423,7 +424,7 @@ pub fn paint(
                 let text = Rect::new(left + 54.0, r.y, r.right() - left - 62.0, r.h);
                 c.text(&row.app.name, text, font(14.0, 400, Align::Left), TEXT);
             }
-            Look::Section(text) => c.text(text, r, font(12.0, 600, Align::Left), TEXT_SOFT),
+            Look::Section(text) => c.text(text, r, font(12.0, 600, Align::Left), if hot { TEXT } else { TEXT_SOFT }),
             Look::Tab(app, name, current) => {
                 if *current {
                     c.fill(r, 9.0, white(0.13));
